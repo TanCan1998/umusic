@@ -54,7 +54,15 @@ public final class Entry extends XposedModule {
             Method attach=Application.class.getDeclaredMethod("attach",Context.class);
             hook(attach).setId("umusic-context").intercept(new XposedInterface.Hooker(){
                 @Override public Object intercept(XposedInterface.Chain c) throws Throwable {
-                    Object result=c.proceed(); context=(Context)c.getArg(0);prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE); registerToast((Application)c.getThisObject()); flush(true); return result;
+                    Object result=c.proceed();
+                    // A module defect here must never abort host startup.
+                    try{
+                        context=(Context)c.getArg(0);
+                        prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
+                        registerToast((Application)c.getThisObject());
+                        flush(true);
+                    }catch(Throwable t){Log.w(TAG,"context capture failed",t);}
+                    return result;
                 }
             });
             try {
@@ -62,6 +70,16 @@ public final class Entry extends XposedModule {
                 if(app instanceof Application){context=(Context)app;registerToast((Application)app);}
             } catch(Throwable ignored) {}
             if(context!=null)prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
+            try{
+                if(context!=null){
+                    final Context app=context;
+                    final ClassLoader hostLoader=loader;
+                    // PackageManager is not ready during attach; the lambda is evaluated
+                    // on first real use, when the host is fully up.
+                    HostCache.attach(app.getSharedPreferences("umusic-host-cache",Context.MODE_PRIVATE),
+                            ()->HostCache.fingerprint(app,hostLoader));
+                }
+            }catch(Throwable t){Log.w(TAG,"host cache unavailable",t);}
             install(loader);
             MembershipFeatures.install(this,loader);
             UiFeatures.install(this,loader);
@@ -115,6 +133,7 @@ public final class Entry extends XposedModule {
     synchronized void entered(String feature){state(feature).entered++;flush(false);}
     synchronized void hit(String feature){state(feature).hits++;flush(false);}
     synchronized void warning(String feature,String target,Throwable error){state(feature).error+=target+": "+error.getClass().getSimpleName()+"; ";Log.w(TAG,target,error);}
+    synchronized void note(String feature,String detail){state(feature).error+=detail+"; ";}
     void replace(final String feature,String owner,String name,final Class<?> ret,final Object value,String...types){
         state(feature).expected++;
         try{
@@ -195,6 +214,7 @@ public final class Entry extends XposedModule {
         JSONObject root=new JSONObject();try{
             root.put("module","U音 1.3");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
+            root.put("hostFingerprint",HostCache.fingerprint());root.put("hostCache",HostCache.report());
             for(Map.Entry<String,Stat> e:stats.entrySet()){
                 Stat s=e.getValue();JSONObject j=new JSONObject();j.put("expected",s.expected);j.put("installed",s.installed);j.put("status",s.installed==0?"unavailable":s.installed==s.expected?"installed":"partial");j.put("entered",s.entered);j.put("hits",s.hits);j.put("enabled",enabled(e.getKey()));j.put("error",s.error);root.put(e.getKey(),j);
             }
