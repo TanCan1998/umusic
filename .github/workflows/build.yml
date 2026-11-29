@@ -45,6 +45,7 @@ jobs:
             keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass:env SIGNING_PASSWORD -keypass:env SIGNING_PASSWORD -alias release -dname 'CN=CI Test Build' -keyalg RSA -keysize 3072 -validity 30 > /dev/null 2>&1
           fi
           export SIGNING_KEYSTORE="$RUNNER_TEMP/release.jks"
+          export UMUSIC_DEBUG=0
           trap 'rm -f "$SIGNING_KEYSTORE"' EXIT
           python3 tools/build.py
           mkdir -p dist

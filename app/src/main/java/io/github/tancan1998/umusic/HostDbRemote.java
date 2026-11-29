@@ -1,0 +1,138 @@
+package io.github.tancan1998.umusic;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
+
+/**
+ * Published resolution records for host builds this module has not seen.
+ *
+ * <p>Two mirrors serve the same file, so both are requested at once and the first usable
+ * answer wins; the loser is cancelled. Failures are expected and silent: a missing record
+ * only means the caller falls back to discovery.
+ */
+final class HostDbRemote {
+    /** jsDelivr fronts the repository with a CDN; raw.githubusercontent is the fallback. */
+    private static final String[] MIRRORS={
+        "https://cdn.jsdelivr.net/gh/TanCan1998/umusic-hostdb@main/hosts/%d.json",
+        "https://raw.githubusercontent.com/TanCan1998/umusic-hostdb/main/hosts/%d.json"
+    };
+    private static final int CONNECT_TIMEOUT_MS=3000;
+    private static final int READ_TIMEOUT_MS=3000;
+
+    private final java.util.concurrent.ExecutorService pool;
+
+    HostDbRemote(java.util.concurrent.ExecutorService pool){
+        this.pool=pool;
+    }
+
+    /**
+     * Race the mirrors and return the first record that parses.
+     *
+     * <p>Returns null when every mirror fails or times out, which is the normal outcome on a
+     * device with no network. Timing is recorded when {@link BuildConfig#DEBUG} is set so the
+     * real-world numbers can replace the placeholders above.
+     */
+    HostDb.Record fetch(int versionCode,long[] timingOut){
+        List<Future<HostDb.Record>> futures=new ArrayList<>();
+        for(String mirror:MIRRORS){
+            final String url=String.format(java.util.Locale.US,mirror,versionCode);
+            futures.add(pool.submit(new Callable<HostDb.Record>(){
+                @Override public HostDb.Record call(){
+                    long start=System.currentTimeMillis();
+                    try{
+                        HostDb.Record record=download(url);
+                        if(BuildConfig.DEBUG&&timingOut!=null&&timingOut[0]==0)
+                            timingOut[0]=System.currentTimeMillis()-start;
+                        return record;
+                    }catch(Throwable t){return null;}
+                }
+            }));
+        }
+        long deadline=System.currentTimeMillis()+CONNECT_TIMEOUT_MS+READ_TIMEOUT_MS;
+        try{
+            while(System.currentTimeMillis()<deadline){
+                for(Future<HostDb.Record> future:futures){
+                    if(!future.isDone())continue;
+                    HostDb.Record record=future.get();
+                    if(record!=null){
+                        cancelOthers(futures,future);
+                        return record;
+                    }
+                }
+                Thread.sleep(20);
+            }
+        }catch(Throwable ignored){}
+        cancelOthers(futures,null);
+        return null;
+    }
+
+    private void cancelOthers(List<Future<HostDb.Record>> futures,Future<HostDb.Record> winner){
+        for(Future<HostDb.Record> future:futures){
+            if(future!=winner)future.cancel(true);
+        }
+    }
+
+    private HostDb.Record download(String url)throws Exception{
+        HttpURLConnection connection=null;
+        try{
+            connection=(HttpURLConnection)new URL(url).openConnection();
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setRequestProperty("User-Agent","umusic-hostdb");
+            connection.setInstanceFollowRedirects(true);
+            int status=connection.getResponseCode();
+            if(status!=200)return null;
+            String body=read(connection.getInputStream());
+            HostDb.Record record=HostDb.Record.fromJson(new JSONObject(body));
+            if(record==null)return null;
+            if(!record.source.isEmpty()&&"scan".equals(record.source))record.source="remote";
+            return record;
+        }finally{
+            if(connection!=null)connection.disconnect();
+        }
+    }
+
+    private static String read(InputStream in)throws Exception{
+        try(ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[4096];
+            int count;
+            int total=0;
+            while((count=in.read(buffer))>0){
+                total+=count;
+                if(total>256*1024)throw new IllegalStateException("response too large");
+                out.write(buffer,0,count);
+            }
+            return new String(out.toByteArray(),java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Reads the bundled snapshot that ships inside the APK. */
+    static List<HostDb.Record> readBundled(android.content.Context context){
+        List<HostDb.Record> out=new ArrayList<>();
+        try{
+            String[] names=context.getAssets().list("hostdb");
+            if(names==null)return out;
+            for(String name:names){
+                if(!name.endsWith(".json"))continue;
+                try(InputStream in=context.getAssets().open("hostdb/"+name)){
+                    String body=read(in);
+                    HostDb.Record record=HostDb.Record.fromJson(new JSONObject(body));
+                    if(record!=null){
+                        record.source="bundled";
+                        out.add(record);
+                    }
+                }catch(Throwable ignored){}
+            }
+        }catch(Throwable ignored){}
+        return out;
+    }
+}

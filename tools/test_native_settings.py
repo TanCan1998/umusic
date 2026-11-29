@@ -9,7 +9,12 @@ package classes from the semantic fragments and append rows itself.
 
 This is not an Android/Vector integration test and never touches the phone.
 """
-import pathlib,subprocess,tempfile
+import os,pathlib,subprocess,tempfile
+_jar=pathlib.Path(os.environ.get('ANDROID_JAR','.tools/android-all.jar'))
+if not _jar.is_file():
+    for _candidate in (pathlib.Path('/tmp/dl/android-all.jar'),pathlib.Path('.tools/android-all.jar')):
+        if _candidate.is_file():_jar=_candidate;break
+ANDROID_JAR=_jar
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 BASE='com.tencent.qqmusic.fragment.morefeatures.settings.base'
 MORE='com.tencent.qqmusic.fragment.morefeatures'
@@ -19,22 +24,15 @@ def source(name,text):files[name.replace('.','/')+'.java']=text
 
 source('android.content.pm.PackageInfo','''package android.content.pm; public class PackageInfo { public int versionCode; public String versionName; }''')
 source('android.content.pm.PackageManager','''package android.content.pm; public class PackageManager { public PackageInfo getPackageInfo(String p,int f){PackageInfo i=new PackageInfo();i.versionCode=7755;i.versionName="21.0.5.5";return i;} }''')
-source('android.content.Context','''package android.content; public class Context { public ClassLoader getClassLoader(){return getClass().getClassLoader();} public android.content.pm.PackageManager getPackageManager(){return new android.content.pm.PackageManager();} public String getPackageCodePath(){return "/tmp/qqmusic.apk";} }''')
+source('android.content.Context','''package android.content; public class Context { public static final int MODE_PRIVATE=0; public ClassLoader getClassLoader(){return getClass().getClassLoader();} public android.content.pm.PackageManager getPackageManager(){return new android.content.pm.PackageManager();} public String getPackageCodePath(){return "/tmp/qqmusic.apk";} public android.content.SharedPreferences getSharedPreferences(String n,int m){return io.github.tancan1998.umusic.Entry.shared;} }''')
 source('android.content.ContextWrapper','''package android.content; public class ContextWrapper extends Context { public Context getBaseContext(){return this;} }''')
 source('android.app.Activity','''package android.app; public class Activity extends android.content.Context {}''')
-source('android.content.SharedPreferences','''package android.content; public interface SharedPreferences { boolean getBoolean(String k,boolean v); String getString(String k,String d); Editor edit(); interface Editor { Editor putBoolean(String k,boolean v); Editor putString(String k,String v); void apply(); }}''')
+source('android.content.SharedPreferences','''package android.content; public interface SharedPreferences { boolean getBoolean(String k,boolean v); String getString(String k,String d); Editor edit(); interface Editor { Editor putBoolean(String k,boolean v); Editor putString(String k,String v); Editor remove(String k); void apply(); }}''')
 source('android.os.Bundle','''package android.os; public class Bundle { private final java.util.Map<String,Boolean> m=new java.util.HashMap<>();public void putBoolean(String k,boolean v){m.put(k,v);}public boolean getBoolean(String k,boolean v){return m.getOrDefault(k,v);} }''')
 source('android.util.Log','''package android.util; public class Log {public static int i(String t,String m){return 0;}public static int w(String t,String m){return 0;}public static int w(String t,String m,Throwable e){return 0;}public static int e(String t,String m,Throwable e){return 0;}}''')
 source('android.view.View','''package android.view; public class View {public interface OnClickListener {void onClick(View v);}public android.content.Context getContext(){return null;}}''')
 source('android.view.ViewGroup','''package android.view; public class ViewGroup extends View {public int getChildCount(){return 0;}public View getChildAt(int i){return null;}}''')
 source('android.widget.TextView','''package android.widget; public class TextView extends android.view.View {private CharSequence t="设置";public CharSequence getText(){return t;}public void setText(String s){t=s;}}''')
-source('org.json.JSONObject','''package org.json; import java.util.*;
-public class JSONObject {private final Map<String,String> m=new LinkedHashMap<>();
- public JSONObject(){}
- public JSONObject(String s){if(s==null||s.length()<2)return;String body=s.substring(1,s.length()-1).trim();if(body.isEmpty())return;for(String part:body.split(", ")){int at=part.indexOf('=');if(at>0)m.put(part.substring(0,at).trim(),part.substring(at+1).trim());}}
- public JSONObject put(String k,String v){m.put(k,v);return this;}public boolean has(String k){return m.containsKey(k);}public void remove(String k){m.remove(k);}
- public String optString(String k,String d){return m.getOrDefault(k,d);}public Iterator<String> keys(){return new ArrayList<>(m.keySet()).iterator();}
- public JSONObject optJSONObject(String k){return null;}public int optInt(String k){return 1;}public long optLong(String k){return 0;}public String toString(){return m.toString();}}''')
 source('io.github.libxposed.api.XposedInterface','''package io.github.libxposed.api; import java.lang.reflect.Executable; public interface XposedInterface {enum ExceptionMode{PROTECTIVE}interface Hooker{Object intercept(Chain c)throws Throwable;}interface Chain{Object getThisObject();Object getArg(int i);Object proceed()throws Throwable;}interface HookHandle{void unhook();}interface HookBuilder{HookBuilder setId(String s);HookBuilder setExceptionMode(ExceptionMode m);HookHandle intercept(Hooker h);}HookBuilder hook(Executable e);}''')
 source('io.github.tancan1998.umusic.Entry','''package io.github.tancan1998.umusic;
 import java.lang.reflect.*;import java.util.*;import io.github.libxposed.api.XposedInterface;import io.github.libxposed.api.XposedInterface.*;
@@ -43,7 +41,8 @@ public class Entry implements XposedInterface {
  public HookBuilder hook(Executable m){return new HookBuilder(){String id;public HookBuilder setId(String s){id=s;return this;}public HookBuilder setExceptionMode(ExceptionMode mode){return this;}public HookHandle intercept(Hooker h){if(id.equals(failId))throw new IllegalStateException("registration failure");if(hooks.put(m,h)!=null)throw new AssertionError("duplicate hook");return ()->hooks.remove(m);}};}
  public interface Original{Object run()throws Throwable;}
  public static Object invoke(Object obj,Executable type,Object[] args,Original original){try{Hooker h=hooks.get(type);return h==null?original.run():h.intercept(new Chain(){public Object getThisObject(){return obj;}public Object getArg(int n){return args[n];}public Object proceed()throws Throwable{return original.run();}});}catch(Throwable e){if(e instanceof RuntimeException)throw (RuntimeException)e;throw new RuntimeException(e);}}
- public final Prefs prefs=new Prefs();
+ public static final Prefs shared=new Prefs();
+ public final Prefs prefs=shared;
  public android.content.SharedPreferences preferences(android.content.Context c){return prefs;}
  public String diagnostics(){return "{}";}
  public void settingChanged(){}
@@ -51,7 +50,7 @@ public class Entry implements XposedInterface {
  public void expected(String f){expected.add(f);}public void installed(String f){installed.add(f);}public void hit(String f){hits.add(f);}
  public void warning(String f,String t,Throwable e){warnings.add(t+":"+e.getClass().getSimpleName());}
  public void note(String f,String d){notes.add(d);}
- public static class Prefs implements android.content.SharedPreferences {public final Map<String,Boolean> data=new HashMap<>();public final Map<String,String> strings=new HashMap<>();public boolean getBoolean(String k,boolean v){return data.getOrDefault(k,v);}public String getString(String k,String d){return strings.getOrDefault(k,d);}public Editor edit(){return new Editor(){public Editor putBoolean(String k,boolean v){data.put(k,v);return this;}public Editor putString(String k,String v){strings.put(k,v);return this;}public void apply(){}};}}
+ public static class Prefs implements android.content.SharedPreferences {public final Map<String,Boolean> data=new HashMap<>();public final Map<String,String> strings=new HashMap<>();public boolean getBoolean(String k,boolean v){return data.getOrDefault(k,v);}public String getString(String k,String d){return strings.getOrDefault(k,d);}public Editor edit(){return new Editor(){public Editor putBoolean(String k,boolean v){data.put(k,v);return this;}public Editor putString(String k,String v){strings.put(k,v);return this;}public Editor remove(String k){strings.remove(k);data.remove(k);return this;}public void apply(){}};}}
 }''')
 source(BASE+'.SettingEvent',f'''package {BASE};public interface SettingEvent {{void onEvent(int n);}}''')
 source(MORE+'.settings.view.SettingView',f'''package {MORE}.settings.view; public class SettingView {{public interface d{{boolean isSwitchOn();void onSwitchStatusChange(boolean b);}}}}''')
@@ -105,45 +104,12 @@ source('com.tencent.qqmusic.activity.base.BaseFragmentActivity',f'''package com.
 # Semantic fragments are the dynamic anchors: each owns a BaseSettingPackage field.
 source(MORE+'.MoreFeaturesFragment',f'''package {MORE};public class MoreFeaturesFragment {{private Object adapter;private {MORE}.settings.packages.d l;public android.os.Bundle getArguments(){{return new android.os.Bundle();}}}}''')
 source(MORE+'.SettingFeaturesFragment',f'''package {MORE}; public class SettingFeaturesFragment {{private {MORE}.settings.packages.f settingFeaturesPackage;public android.os.Bundle getArguments(){{return new android.os.Bundle();}}private void initTitleBar(android.view.View v){{}}private void initSuperVipBtnConfig(){{}}private void showSimpleModeTip(){{}}}}''')
-source("io.github.tancan1998.umusic.HostCacheProbe", """package io.github.tancan1998.umusic;
-import java.util.concurrent.atomic.AtomicInteger;
-public class HostCacheProbe {
- public static void main(String[] args)throws Exception {
-  Entry module=new Entry();
-  HostCache.reset();
-  android.content.Context ctx=new android.content.Context();
-  String fp=HostCache.fingerprint(ctx,HostCacheProbe.class.getClassLoader());
-  if(fp.startsWith("?"))throw new AssertionError("fingerprint must carry the host build: "+fp);
-  HostCache.attach(module.prefs,()->fp);
-  HostCache.bind(module.prefs,fp);
-
-  final AtomicInteger scans=new AtomicInteger();
-  Class<?> first=HostCache.resolve("settings.drawer",HostCacheProbe.class.getClassLoader(),t->true,()->{scans.incrementAndGet();return Object.class;});
-  if(scans.get()!=1||first!=Object.class)throw new AssertionError("first resolve must scan once");
-  Class<?> second=HostCache.resolve("settings.drawer",HostCacheProbe.class.getClassLoader(),t->true,()->{scans.incrementAndGet();return Object.class;});
-  if(scans.get()!=1||second!=Object.class)throw new AssertionError("second resolve must reuse memory: scans="+scans.get());
-  HostCache.reset();HostCache.bind(module.prefs,fp);
-  Class<?> third=HostCache.resolve("settings.drawer",HostCacheProbe.class.getClassLoader(),t->true,()->{scans.incrementAndGet();return Object.class;});
-  if(scans.get()!=1)throw new AssertionError("persisted plan must avoid a rescan: "+scans.get());
-  if(third!=Object.class)throw new AssertionError("persisted plan must return the stored class");
-  HostCache.bind(module.prefs,"9999@22.0.0.0#deadbeef");
-  final AtomicInteger upgrade=new AtomicInteger();
-  Class<?> upgraded=HostCache.resolve("settings.drawer",HostCacheProbe.class.getClassLoader(),t->true,()->{upgrade.incrementAndGet();return String.class;});
-  if(upgrade.get()!=1||upgraded!=String.class)throw new AssertionError("new host build must rescan and adopt the new class");
-  HostCache.bind(module.prefs,"8888@23.0.0.0#cafe");
-  final AtomicInteger stale=new AtomicInteger();
-  HostCache.resolve("settings.drawer",HostCacheProbe.class.getClassLoader(),t->false,()->{stale.incrementAndGet();return Object.class;});
-  if(stale.get()!=1)throw new AssertionError("a name that fails verification must fall back to discovery");
-  System.out.println("PASS: fingerprint, memory reuse, persisted plan across restart, invalidation on host upgrade, verify-before-trust");
- }
-}
-""")
 source('io.github.tancan1998.umusic.NativeSettingsContractTest',f'''package io.github.tancan1998.umusic;
 import {BASE}.*;import {MORE}.settings.packages.*;import java.util.*;
 public class NativeSettingsContractTest {{
  static void check(boolean ok,String m){{if(!ok)throw new AssertionError(m);}}
  public static void main(String[] args)throws Exception {{
-  Entry module=new Entry();HostSettings.install(module,NativeSettingsContractTest.class.getClassLoader());
+  Entry module=new Entry();HostSettings.install(module,NativeSettingsContractTest.class.getClassLoader(),null,null);
   if(!module.installed.contains("settings"))throw new AssertionError("install failed: hooks="+Entry.hooks.size()+" notes="+module.notes+" warnings="+module.warnings);
   check(module.warnings.isEmpty(),"no warnings during install: "+module.warnings);
   android.content.Context ctx=new android.content.Context();SettingEvent event=n->{{}};
@@ -185,13 +151,47 @@ public class NativeSettingsContractTest {{
   // --- per-hook isolation: one failing hook must not discard the integration
   Entry.failId="umusic-settings-title";Entry.hooks.clear();
   module.warnings.clear();module.installed.clear();
-  HostSettings.install(module,NativeSettingsContractTest.class.getClassLoader());
+  HostSettings.install(module,NativeSettingsContractTest.class.getClassLoader(),null,null);
   check(!Entry.hooks.isEmpty(),"a single failing hook keeps the rest");
   check(module.installed.contains("settings"),"integration still installs");
   System.out.println("PASS: provider injection, entry survives rebuilds, switch persistence, no duplicate rows, per-hook isolation");
  }}
 }}''')
 source_dir=ROOT/'app/src/main/java/io/github/tancan1998/umusic'
+source('io.github.tancan1998.umusic.HostDbTest', '''package io.github.tancan1998.umusic;
+import java.util.*;
+public class HostDbTest {
+ static void check(boolean ok,String m){if(!ok)throw new AssertionError(m);}
+ static HostDb.Record rec(int code,String source,boolean verified,long at){
+   HostDb.Record r=new HostDb.Record();
+   r.versionCode=code;r.versionName="v"+code;r.source=source;r.verified=verified;r.createdAt=at;
+   r.roles.put("settings.page","com.tencent.qqmusic.fragment.morefeatures.settings.packages.f");
+   return r;
+ }
+ public static void main(String[] args)throws Exception {
+  android.content.Context ctx=new android.content.Context();
+  HostDb db=new HostDb(ctx);
+  db.put(rec(7755,"scan",false,100));
+  HostDb.Record got=db.find(7755);
+  check(got!=null&&got.source.equals("scan"),"round trip keeps the scan record");
+  check("com.tencent.qqmusic.fragment.morefeatures.settings.packages.f".equals(got.role("settings.page")),"role survives JSON");
+  db.put(rec(7755,"bundled",true,50));
+  check(db.find(7755).verified,"verified record wins even when older");
+  db.put(rec(7755,"scan",false,999));
+  check(db.find(7755).verified,"unverified scan cannot downgrade a verified record");
+  for(int i=1;i<=12;i++)db.put(rec(7755+i,"bundled",true,i));
+  for(int i=1;i<=8;i++)db.put(rec(7755-i,"bundled",true,i));
+  db.prune(7755);
+  Set<Integer> left=new HashSet<>(db.index());
+  check(left.contains(7755),"current build kept");
+  int older=0,newer=0;
+  for(Integer v:left){if(v<7755)older++;else if(v>7755)newer++;}
+  check(older==5,"five older builds kept: "+older);
+  check(newer==10,"ten newer builds kept: "+newer);
+  System.out.println("PASS: record round trip, verified-wins merge, no downgrade, prune 5 older + 10 newer");
+ }
+}
+''')
 with tempfile.TemporaryDirectory(prefix='umusic-native-contract-') as directory:
     work=pathlib.Path(directory)
     for name,text in files.items():
@@ -200,8 +200,8 @@ with tempfile.TemporaryDirectory(prefix='umusic-native-contract-') as directory:
     real.write_text((ROOT/'app/src/main/java/io/github/tancan1998/umusic/HostSettings.java').read_text())
     (work/'io/github/tancan1998/umusic/StatusText.java').write_text((source_dir/'StatusText.java').read_text())
     output=work/'classes';output.mkdir()
-    java=[str(work/name) for name in files]+[str(real),str(source_dir/'StatusText.java'),str(source_dir/'HostCache.java')]
-    r=subprocess.run(['javac','-encoding','UTF-8','-d',str(output)]+java,check=True,capture_output=True,text=True)
+    java=[str(work/name) for name in files]+[str(real),str(source_dir/'StatusText.java'),str(source_dir/'HostDb.java'),str(source_dir/'HostValidator.java')]
+    r=subprocess.run(['javac','-encoding','UTF-8','-cp',str(ANDROID_JAR),'-d',str(output)]+java,check=True,capture_output=True,text=True)
     r.check_returncode()
-    subprocess.run(['java','-cp',str(output),'io.github.tancan1998.umusic.NativeSettingsContractTest'],check=True)
-    subprocess.run(['java','-cp',str(output),'io.github.tancan1998.umusic.HostCacheProbe'],check=True)
+    subprocess.run(['java','-cp',str(output)+':'+str(ANDROID_JAR),'io.github.tancan1998.umusic.NativeSettingsContractTest'],check=True)
+    subprocess.run(['java','-cp',str(output)+':'+str(ANDROID_JAR),'io.github.tancan1998.umusic.HostDbTest'],check=True)

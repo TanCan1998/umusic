@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "versionCode": 7755,
+  "versionName": "21.0.5.5",
+  "source": "bundled",
+  "verified": true,
+  "createdAt": 1795965000000,
+  "roles": {
+    "settings.drawer": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.d",
+    "settings.page": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.f",
+    "settings.carrier": "com.tencent.qqmusic.fragment.morefeatures.settings.providers.z"
+  },
+  "methods": {
+    "settings.carrier.create": "create()Lcom/tencent/qqmusic/fragment/morefeatures/settings/base/Setting;"
+  }
+}

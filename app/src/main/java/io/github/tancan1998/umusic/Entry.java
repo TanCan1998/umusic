@@ -71,15 +71,8 @@ public final class Entry extends XposedModule {
             } catch(Throwable ignored) {}
             if(context!=null)prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
             try{
-                if(context!=null){
-                    final Context app=context;
-                    final ClassLoader hostLoader=loader;
-                    // PackageManager is not ready during attach; the lambda is evaluated
-                    // on first real use, when the host is fully up.
-                    HostCache.attach(app.getSharedPreferences("umusic-host-cache",Context.MODE_PRIVATE),
-                            ()->HostCache.fingerprint(app,hostLoader));
-                }
-            }catch(Throwable t){Log.w(TAG,"host cache unavailable",t);}
+                if(context!=null)prepareResolver();
+            }catch(Throwable t){Log.w(TAG,"host resolver unavailable",t);}
             install(loader);
             MembershipFeatures.install(this,loader);
             UiFeatures.install(this,loader);
@@ -87,10 +80,37 @@ public final class Entry extends XposedModule {
             AdFeatures.install(this,loader);
             DailySign.install(this,loader);
             installDiagnostics();
-            HostSettings.install(this,loader);
+            HostSettings.install(this,loader,resolver==null?null:resolver.peek(),validator);
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
         finally { startupComplete = true; }
     }
+    /** Resolution plumbing for the installed host build; survives for the process lifetime. */
+    private HostResolver resolver;
+    private HostValidator validator;
+
+    /**
+     * Builds the resolution stack once the host context is available.
+     *
+     * <p>The bundled snapshot is merged first so a known build never touches the network, and
+     * the store is trimmed to the versions worth keeping. Actual resolution stays lazy: it
+     * runs the first time a feature asks for a class name.
+     */
+    private void prepareResolver()throws Exception{
+        Context app=context;
+        int code=HostResolver.installedVersionCode(app);
+        if(code<=0){if(BuildConfig.DEBUG)Log.w(TAG,"host version unavailable");return;}
+        String name=HostResolver.installedVersionName(app);
+        HostDb db=new HostDb(app);
+        db.merge(HostDbRemote.readBundled(app));
+        db.prune(code);
+        Class<?> base=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.BaseSettingPackage",false,loader);
+        Class<?> provider=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingProvider",false,loader);
+        Class<?> event=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingEvent",false,loader);
+        validator=new HostValidator(loader,base,provider,event);
+        resolver=new HostResolver(app,db,code,name,validator,new HostScanner(loader,base,provider,event));
+        if(BuildConfig.DEBUG)Log.i(TAG,"resolver ready for "+code+" ("+name+")");
+    }
+
     private final java.util.concurrent.atomic.AtomicBoolean lifecycleRegistered=new java.util.concurrent.atomic.AtomicBoolean();
     private void registerToast(Application app){
         if(!lifecycleRegistered.compareAndSet(false,true))return;
@@ -155,11 +175,11 @@ public final class Entry extends XposedModule {
         if(n.equals("boolean"))return boolean.class;if(n.equals("int"))return int.class;return Class.forName(n,false,loader);
     }
     private void install(ClassLoader cl){
-        replace("splash","com.tencent.qqmusic.business.ad.splash.f","a",int.class,7);
-        replace("splash","com.tencent.qqmusic.business.ad.splash.f","b",boolean.class,false);
-        replace("splash","com.tencent.qqmusic.business.ad.splash.f","c",boolean.class,false);
-        replace("splash","com.tencent.qqmusic.business.ad.splash.hotlaunch.g","F",boolean.class,false,"android.app.Activity","boolean");
-        replace("splash","com.tencent.qqmusic.business.ad.splash.hotlaunch.g","R",boolean.class,false,"android.app.Activity");
+        // The splash gate lives in an obfuscated class, but its log tag does not change and is
+        // unique to that class across the whole package, so it is the discovery key. Only the
+        // decision method is hooked: it is the single no-argument method returning int, and a
+        // non-zero value is what the host itself treats as "do not show".
+        installSplash(cl);
         replace("shake","com.tencentmusic.ad.tmead.core.widget.interactive.ShakeSensor","register",boolean.class,false);
         String mask="com.tencent.qqmusic.business.ad.recommend.TMEMaskAdManager";
         replace("mask",mask,"L",boolean.class,false);
@@ -188,6 +208,61 @@ public final class Entry extends XposedModule {
         }catch(Throwable t){state("mine").error+="Q: "+t.getClass().getSimpleName();}
         Log.i(TAG,"installed "+report());flush(true);
     }
+    /**
+     * Hooks the splash decision method, discovered without relying on its class name.
+     *
+     * <p>Discovery is fail-closed: if the tag is not found, or the class does not expose
+     * exactly one no-argument int method, nothing is hooked and the host keeps its default
+     * behaviour. A wrong guess here would either break the splash or leak it, so silence is
+     * preferred over a plausible match.
+     */
+    /**
+     * Hooks the splash gate using only what is already stored.
+     *
+     * <p>This runs on the cold-start path, so it never scans: a class scan here would delay
+     * the very screen it is meant to remove. When the installed build has no record yet the
+     * gate is left alone, the user is told once that adaptation is happening in the
+     * background, and the next launch picks up the result.
+     */
+    private void installSplash(ClassLoader cl){
+        expected("splash");
+        if(resolver==null){warning("splash","resolver",new IllegalStateException("no resolver"));return;}
+        HostDb.Record record=resolver.peek();
+        if(record==null){
+            resolver.ensure(false);    // network only, never a scan
+            return;
+        }
+        Class<?> gate=validator.resolve("splash.gate",record.role("splash.gate"));
+        if(gate==null)return;
+        Method decision=validator.method(gate,record.method("splash.gate.decision"));
+        if(decision==null)decision=singleIntMethod(gate);
+        if(decision==null)return;
+        try{
+            hook(decision).setId("umusic-splash").setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(new XposedInterface.Hooker(){
+                        @Override public Object intercept(XposedInterface.Chain c)throws Throwable{
+                            Stat st=state("splash");st.entered++;
+                            if(!enabled("splash")){flush(false);return c.proceed();}
+                            st.hits++;flush(false);return 7;   // any non-zero skips the splash
+                        }
+                    });
+            state("splash").installed++;
+        }catch(Throwable t){warning("splash","hook",t);}
+    }
+
+    /** The one no-argument instance method returning int, or null when that is ambiguous. */
+    private static Method singleIntMethod(Class<?> type){
+        Method found=null;
+        for(Method m:type.getDeclaredMethods()){
+            if(m.getParameterCount()!=0)continue;
+            if(java.lang.reflect.Modifier.isStatic(m.getModifiers()))continue;
+            if(m.getReturnType()!=int.class)continue;
+            if(found!=null)return null;
+            found=m;
+        }
+        return found;
+    }
+
     private void installDiagnostics(){
         try{
             Class<?> provider=Class.forName("com.tme.push.matrix.interprocess.contentprovider.MatrixContentProvider",false,loader);
@@ -214,7 +289,7 @@ public final class Entry extends XposedModule {
         JSONObject root=new JSONObject();try{
             root.put("module","U音 1.3");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
-            root.put("hostFingerprint",HostCache.fingerprint());root.put("hostCache",HostCache.report());
+            root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);
             for(Map.Entry<String,Stat> e:stats.entrySet()){
                 Stat s=e.getValue();JSONObject j=new JSONObject();j.put("expected",s.expected);j.put("installed",s.installed);j.put("status",s.installed==0?"unavailable":s.installed==s.expected?"installed":"partial");j.put("entered",s.entered);j.put("hits",s.hits);j.put("enabled",enabled(e.getKey()));j.put("error",s.error);root.put(e.getKey(),j);
             }

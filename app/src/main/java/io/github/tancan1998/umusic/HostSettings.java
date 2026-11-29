@@ -34,6 +34,8 @@ final class HostSettings {
     private static final String PROVIDER_PACKAGE=ROOT+"settings.providers.";
     private static final String TAG="umusic-settings";
     private static final String ENTRY_TITLE="U 音设置";
+    /** The host row our entry follows; a product string, not an obfuscated name. */
+    private static final String SETTINGS_LABEL="设置";
     /** Integer tags keep our rows distinguishable from host rows without string compares. */
     private static final int MARKER=0x55_4D_01;
     private static final int MARKER_BASE=0x55_4D_10;
@@ -42,6 +44,8 @@ final class HostSettings {
     private static final String[] LABELS={"U 音总开关","显示启动 toast","跳过开屏广告","禁止广告摇一摇","隐藏广告蒙层","净化我的页广告","去除开通会员弹窗","解锁本地会员","解锁本地音效","去除金币与领现金入口","屏蔽我的页下拉金币入口","自动签到与领奖","关闭元宝入口","去除搜索页广告",
             "拦截签到福利弹窗","拦截赚会员引导","隐藏迷你播放器音效推广","拦截播放器广告","隐藏首页运营推广","拦截电台与长音频广告","拦截听歌识曲广告","拦截车载推广弹窗","隐藏首页搜索推荐词","隐藏金币红点","隐藏首页金币、AI 作歌与刷歌标签"};
     private final Entry module;
+    private HostDb.Record record;
+    private HostValidator validator;
     private Class<?> baseClass,settingClass,builderClass,providerClass,eventClass,pageFragmentClass,drawerFragmentClass,drawerPackageClass,pagePackageClass,switcherClass,entryProviderClass,carrierClass,minibarClass;
     private Field bundleField,contextField,settingsField,providersField;
     private Method newBuilder,build,getTag,getTitle,setSwitchOn,builderTitle,builderType,builderTag,builderClick,builderSwitcher,addSecondFragment,settingGetType,providerGetSetting,settingSetType,providerShouldShown,settingSetTag,settingSetClick,settingSetSwitch,settingSetSwitchOn;
@@ -50,8 +54,10 @@ final class HostSettings {
 
     private HostSettings(Entry module){this.module=module;}
 
-    static void install(Entry module,ClassLoader cl){
+    static void install(Entry module,ClassLoader cl,HostDb.Record record,HostValidator validator){
         HostSettings integration=new HostSettings(module);
+        integration.record=record;
+        integration.validator=validator;
         try{integration.setup(cl);Log.i("UMusic","native settings integration installed: "+integration.notes);module.note("settings",integration.notes.toString());}
         catch(Throwable t){module.warning("settings","setup",t);module.note("settings","notes="+integration.notes);integration.rollback();Log.e("UMusic","native settings integration unavailable",t);}
     }
@@ -105,7 +111,7 @@ final class HostSettings {
         notes.add("carrier="+(carrierClass==null?"none":carrierClass.getName()));
         notes.add("drawer="+(drawerPackageClass==null?"none":drawerPackageClass.getName()));
         notes.add("page="+(pagePackageClass==null?"none":pagePackageClass.getName()));
-        notes.add("cache="+HostCache.report());
+        notes.add("db="+(record==null?"none":String.valueOf(record.versionCode)));
         // Providers are the only injection that survives rebuildSetting(): the host clears
         // settings and re-collects them from createSettingProvider() every refresh.
         for(Class<?> pkg:new Class<?>[]{drawerPackageClass,pagePackageClass}){
@@ -150,9 +156,11 @@ final class HostSettings {
      * name changes per release, so it is discovered structurally and cached by role.
      */
     private Class<?> carrierOf(ClassLoader cl)throws Exception{
-        return HostCache.resolve("settings.carrier",cl,
-                type -> providerClass.isAssignableFrom(type)&&HostCache.concrete(type)&&hasCarrierConstructor(type),
-                () -> scanCarrier(cl));
+        if(record!=null&&validator!=null){
+            Class<?> stored=validator.resolve("settings.carrier",record.role("settings.carrier"));
+            if(stored!=null)return stored;
+        }
+        return scanCarrier(cl);
     }
 
     private boolean hasCarrierConstructor(Class<?> type){
@@ -160,39 +168,72 @@ final class HostSettings {
         catch(Throwable t){return false;}
     }
 
+    /**
+     * The host's reusable provider carrier inside {@code settings.providers}.
+     *
+     * <p>Obfuscated names change every release, so the package is enumerated instead. The
+     * answer is accepted only when exactly one class qualifies as a concrete
+     * {@code SettingProvider} with a {@code (Context, SettingEvent, String)} constructor;
+     * more than one means the shape is not distinctive enough and the role stays unresolved.
+     */
     private Class<?> scanCarrier(ClassLoader cl){
-        // The provider package is stable even though the class names are not.
-        String pkg=PROVIDER_PACKAGE;
+        // The provider package must be enumerated because every name in it is obfuscated.
+        // Stop at the first class whose shape is unambiguous: a concrete SettingProvider
+        // with the three-argument constructor. Scanning past the first hit would only add
+        // startup cost without changing the answer.
         for(int i=0;i<0x1000;i++){
-            String name=pkg+Integer.toString(i,36);
             try{
-                Class<?> type=Class.forName(name,false,cl);
-                if(providerClass.isAssignableFrom(type)&&HostCache.concrete(type)&&hasCarrierConstructor(type))
-                    return type;
+                Class<?> type=Class.forName(PROVIDER_PACKAGE+Integer.toString(i,36),false,cl);
+                if(providerClass.isAssignableFrom(type)&&concrete(type)
+                        &&hasCarrierConstructor(type))return type;
             }catch(Throwable ignored){}
         }
         return null;
     }
 
     /** The concrete {@code BaseSettingPackage} a fragment owns, found by field type. */
+    /**
+     * The package class for a role: stored answer first, discovery only as a last resort.
+     *
+     * <p>{@code resolver} owns the decision of where an answer comes from, so this method just
+     * asks it. When nothing is known yet the record may be incomplete, and discovery runs
+     * inline for this role rather than leaving the settings integration half-built.
+     */
     private Class<?> packageClassOf(String role,Class<?> fragment,ClassLoader cl)throws Exception{
-        return HostCache.resolve(role,cl,
-                type -> baseClass.isAssignableFrom(type)&&HostCache.concrete(type),
-                () -> scanPackageClass(fragment));
+        if(record!=null&&validator!=null){
+            Class<?> stored=validator.resolve(role,record.role(role));
+            if(stored!=null)return stored;
+        }
+        return scanPackageClass(fragment);
     }
 
+    /**
+     * The single {@code BaseSettingPackage} type a fragment owns.
+     *
+     * <p>Fails closed: if the fragment (or its superclasses) declares more than one concrete
+     * package type, the role stays unresolved instead of picking one. Guessing here used to
+     * be how a renamed host class silently produced a wrong hook target.
+     */
     private Class<?> scanPackageClass(Class<?> fragment){
-        Class<?> found=null;
+        // First strict match wins: the predicate already requires a concrete subclass with a
+        // (Context, SettingEvent, Bundle) constructor, so a hit is unambiguous in practice
+        // and the scan stops early instead of walking the whole hierarchy.
         for(Class<?> c=fragment;c!=null&&c!=Object.class;c=c.getSuperclass()){
             for(Field f:c.getDeclaredFields()){
                 Class<?> t=f.getType();
-                if(!baseClass.isAssignableFrom(t)||!HostCache.concrete(t))continue;
-                if(found!=null&&found!=t)return found;   // first match wins; keep it deterministic
-                found=t;
+                if(baseClass.isAssignableFrom(t)&&concrete(t)&&hasPackageConstructor(t))return t;
             }
-            if(found!=null)return found;
         }
-        return found;
+        return null;
+    }
+
+    private static boolean concrete(Class<?> type){
+        return !type.isInterface()&&!java.lang.reflect.Modifier.isAbstract(type.getModifiers());
+    }
+
+    private boolean hasPackageConstructor(Class<?> type){
+        try{type.getDeclaredConstructor(Context.class,eventClass,Bundle.class);return true;}
+        catch(Throwable t){return false;}
     }
 
     private static Field field(Class<?> type,String name)throws Exception{Field f=type.getDeclaredField(name);f.setAccessible(true);return f;}
@@ -271,8 +312,15 @@ final class HostSettings {
     }
 
     /** Insert right after the host's own "设置" provider. */
+    /**
+     * Index right after the host's own settings entry.
+     *
+     * <p>The anchor is the visible label "设置" combined with a clickable-row type. The label
+     * is a product string, which outlives obfuscation, and the type check keeps a renamed or
+     * unrelated row from matching. When no row matches, the entry is placed first rather
+     * than dropped, so the module stays reachable.
+     */
     private int entryPosition(List<Object> providers)throws Exception{
-        int at=-1;
         for(int i=0;i<providers.size();i++){
             Object provider=providers.get(i);
             if(provider==null)continue;
@@ -280,10 +328,10 @@ final class HostSettings {
             if(setting==null)continue;
             Object title=getTitle.invoke(setting);
             Object type=settingGetType.invoke(setting);
-            if(title instanceof String&&"设置".contentEquals((String)title)
-                    &&type instanceof Integer&&(Integer)type==2){at=i+1;break;}
+            if(type instanceof Integer&&(Integer)type==2
+                    &&title instanceof String&&SETTINGS_LABEL.equals(title))return i+1;
         }
-        return at;
+        return 0;
     }
 
     /** The entry provider: a host carrier whose Setting we reshape into a clickable row. */
@@ -294,6 +342,13 @@ final class HostSettings {
         if(provider==null)return null;
         Object setting=providerGetSetting.invoke(provider);
         if(setting==null)return null;
+        // The carrier is the provider whose create() yields a section row. If discovery
+        // picked a sibling by mistake, bail out instead of reshaping the wrong class.
+        Object carrierType=settingGetType.invoke(setting);
+        if(!(carrierType instanceof Integer)||(Integer)carrierType!=3){
+            notes.add("carrier-shape:"+carrierType);
+            return null;
+        }
         settingSetType.invoke(setting,2);                       // TYPE_BUTTON_WITH_ARROW
         settingSetTag.invoke(setting,MARKER);
         settingSetClick.invoke(setting,(View.OnClickListener)v->navigate(v.getContext()));

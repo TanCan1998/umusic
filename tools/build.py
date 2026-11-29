@@ -5,6 +5,15 @@ ROOT=pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 out=ROOT/'build';out.mkdir(exist_ok=True)
 dl=pathlib.Path(os.environ.get('DL',ROOT/'.tools'))
+def generate_build_config(root,out,debug):
+    src=root/'app/src/main/java/io/github/tancan1998/umusic/BuildConfig.java'
+    src.write_text(
+        'package io.github.tancan1998.umusic;\n'
+        'final class BuildConfig {\n'
+        '    static final boolean DEBUG = %s;\n'
+        '}\n' % ('true' if debug else 'false'))
+    print('build mode','debug' if debug else 'release')
+
 def run(args,log):
  with (out/log).open('w') as f:p=subprocess.run([str(a) for a in args],stdout=f,stderr=subprocess.STDOUT)
  if p.returncode:print((out/log).read_text()[-6000:]);raise SystemExit(p.returncode)
@@ -14,6 +23,10 @@ for dep in ['android-all.jar','lxaar/classes.jar','r8.jar','signer.jar']:
 classes=out/'classes';shutil.rmtree(classes,ignore_errors=True);classes.mkdir()
 cp=os.pathsep.join(str(dl/x) for x in ['android-all.jar','lxaar/classes.jar'])
 sources=list((ROOT/'app/src/main/java').rglob('*.java'))
+# A single boolean decides whether the diagnostic scaffolding ships. CI always builds
+# release; local runs default to debug so the timing hooks stay reachable.
+debug=os.environ.get('UMUSIC_DEBUG','1') not in ('0','false','False')
+generate_build_config(ROOT,out,debug)
 run(['javac','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',classes]+sources,'javac.log')
 run(['jar','cf',out/'code.jar','-C',classes,'.'],'jar.log')
 dex=out/'dex';shutil.rmtree(dex,ignore_errors=True);dex.mkdir()
@@ -31,6 +44,10 @@ icon=ROOT/'app/src/main/res/drawable-nodpi/ic_launcher.png'
 im=Image.new('RGB',(192,192),'#0c473a');d=ImageDraw.Draw(im);d.rounded_rectangle((34,32,158,160),radius=28,fill='#25d4a1');d.ellipse((67,115,94,142),fill='#ffffff');d.rectangle((87,59,97,128),fill='#ffffff');d.polygon([(88,58),(131,48),(131,66),(88,77)],fill='#ffffff');im.save(icon)
 files=['AndroidManifest.xml='+str(out/'AndroidManifest.xml'),'classes.dex='+str(dex/'classes.dex'),'resources.arsc='+str(out/'resources.arsc'),'res/drawable-nodpi/ic_launcher.png='+str(icon)]
 files += ['META-INF/xposed/'+p.name+'='+str(p) for p in meta.iterdir()]
+hostdb=ROOT/'app/src/main/assets/hostdb'
+if hostdb.is_dir():
+    for entry in sorted(hostdb.glob('*.json')):
+        files.append('assets/hostdb/'+entry.name+'='+str(entry))
 pack.main(str(out/'unsigned.apk'),[(item.split('=',1)[1],item.split('=',1)[0]) for item in files])
 signed=out/'signed';shutil.rmtree(signed,ignore_errors=True)
 os.environ['DL']=str(dl)
