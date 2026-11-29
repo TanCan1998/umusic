@@ -70,9 +70,6 @@ public final class Entry extends XposedModule {
                 if(app instanceof Application){context=(Context)app;registerToast((Application)app);}
             } catch(Throwable ignored) {}
             if(context!=null)prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
-            try{
-                if(context!=null)prepareResolver();
-            }catch(Throwable t){Log.w(TAG,"host resolver unavailable",t);}
             install(loader);
             MembershipFeatures.install(this,loader);
             UiFeatures.install(this,loader);
@@ -80,7 +77,10 @@ public final class Entry extends XposedModule {
             AdFeatures.install(this,loader);
             DailySign.install(this,loader);
             installDiagnostics();
-            HostSettings.install(this,loader,resolver==null?null:resolver.peek(),validator);
+            // Resolution needs PackageManager, which is not usable during attach. Start a
+            // short retry loop instead of depending on a lifecycle callback that may have
+            // already fired before this module finished loading.
+            scheduleResolverInit(context);
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
         finally { startupComplete = true; }
     }
@@ -95,12 +95,12 @@ public final class Entry extends XposedModule {
      * the store is trimmed to the versions worth keeping. Actual resolution stays lazy: it
      * runs the first time a feature asks for a class name.
      */
-    private void prepareResolver()throws Exception{
-        Context app=context;
+    private boolean prepareResolver(Context app)throws Exception{
         int code=HostResolver.installedVersionCode(app);
-        if(code<=0){if(BuildConfig.DEBUG)Log.w(TAG,"host version unavailable");return;}
+        if(code<=0){resolveFailure="version";return false;}   // PackageManager not ready yet; caller retries later
         String name=HostResolver.installedVersionName(app);
         HostDb db=new HostDb(app);
+        // Always merge: a known build must never need the network or a scan.
         db.merge(HostDbRemote.readBundled(app));
         db.prune(code);
         Class<?> base=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.BaseSettingPackage",false,loader);
@@ -108,7 +108,75 @@ public final class Entry extends XposedModule {
         Class<?> event=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingEvent",false,loader);
         validator=new HostValidator(loader,base,provider,event);
         resolver=new HostResolver(app,db,code,name,validator,new HostScanner(loader,base,provider,event));
-        if(BuildConfig.DEBUG)Log.i(TAG,"resolver ready for "+code+" ("+name+")");
+        resolveFailure="";
+        return true;
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean resolverReady=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile Thread resolverThread;
+    private volatile String resolveFailure="not-started";
+    private final java.util.concurrent.atomic.AtomicBoolean settingsInstalled=new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Retries {@link #ensureResolver} on the main thread until it sticks.
+     *
+     * <p>Lifecycle callbacks are not a dependable trigger: the module can finish loading
+     * after the first activity has already resumed, in which case no further resume ever
+     * arrives for that activity. A short retry loop closes that gap without blocking startup.
+     */
+    /**
+     * Initialises the resolver from a plain background thread.
+     *
+     * <p>Neither a lifecycle callback nor a main-looper task is dependable here: the module
+     * can finish loading after the first activity has resumed, and at package-load time the
+     * main looper may not be pumping yet. A short self-terminating thread retries until the
+     * version becomes readable, then exits.
+     */
+    private void scheduleResolverInit(Context app){
+        if(resolver!=null||resolverThread!=null)return;
+        Thread thread=new Thread(()->{
+            try{
+                for(int attempt=0;attempt<60&&resolver==null;attempt++){
+                    ensureResolver(currentContext());
+                    if(resolver!=null)break;
+                    Thread.sleep(500);
+                }
+            }catch(InterruptedException ignored){
+            }finally{
+                resolverThread=null;
+            }
+        },"umusic-resolver-init");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.setDaemon(true);
+        resolverThread=thread;
+        thread.start();
+    }
+
+    /** The host application context, however late the module finished loading. */
+    private Context currentContext(){
+        if(context!=null)return context;
+        try{
+            Object app=Class.forName("android.app.ActivityThread").getDeclaredMethod("currentApplication").invoke(null);
+            if(app instanceof Context)context=(Context)app;
+        }catch(Throwable ignored){}
+        return context;
+    }
+
+    private void ensureResolver(Context app){
+        if(app==null||resolver!=null)return;
+        if(!resolverReady.compareAndSet(false,true))return;
+        try{
+            if(!prepareResolver(app)){
+                resolverReady.set(false);   // not ready yet: retry on the next resume
+                return;
+            }
+            resolver.ensure(true);
+            if(settingsInstalled.compareAndSet(false,true))
+                HostSettings.install(this,loader,resolver.peek(),validator);
+        }catch(Throwable t){
+            resolverReady.set(false);
+            Log.w(TAG,"resolver init failed",t);
+        }
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean lifecycleRegistered=new java.util.concurrent.atomic.AtomicBoolean();
@@ -116,6 +184,7 @@ public final class Entry extends XposedModule {
         if(!lifecycleRegistered.compareAndSet(false,true))return;
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
             public void onActivityResumed(android.app.Activity a){
+                ensureResolver(a.getApplicationContext());
                 showToast(a);
             }
             public void onActivityCreated(android.app.Activity a,android.os.Bundle b){}
@@ -289,13 +358,18 @@ public final class Entry extends XposedModule {
         JSONObject root=new JSONObject();try{
             root.put("module","U音 1.3");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
-            root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);
+            root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);root.put("hostResolve",resolver==null?("none/"+resolveFailure):resolver.state());
+            root.put("hostAdaptMs",resolver==null?-1:resolver.lastElapsedMs());root.put("hostAdaptFrom",resolver==null?"":resolver.lastSource());
+            root.put("hostPeek",resolver==null?"":resolver.peekTrace());root.put("hostRemoteErr",resolver==null?"":resolver.remoteError());root.put("hostScanMs",resolver==null?-1:resolver.lastScanMs());root.put("hostRemoteMs",resolver==null?-1:resolver.lastRemoteMs());
             for(Map.Entry<String,Stat> e:stats.entrySet()){
                 Stat s=e.getValue();JSONObject j=new JSONObject();j.put("expected",s.expected);j.put("installed",s.installed);j.put("status",s.installed==0?"unavailable":s.installed==s.expected?"installed":"partial");j.put("entered",s.entered);j.put("hits",s.hits);j.put("enabled",enabled(e.getKey()));j.put("error",s.error);root.put(e.getKey(),j);
             }
         }catch(Throwable ignored){}return root.toString();
     }
     private synchronized void flush(boolean force){
+        // Release builds keep the on-demand diagnostics endpoint but stop writing status
+        // files: the write is the only part that costs the host anything while it runs.
+        if(!BuildConfig.DEBUG)return;
         if(context==null || writer==null)return;long now=android.os.SystemClock.elapsedRealtime();if(!force && now-lastWrite<1500)return;lastWrite=now;
         final String json=report();final Context app=context;
         writer.post(new Runnable(){public void run(){

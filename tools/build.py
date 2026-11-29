@@ -6,13 +6,15 @@ os.chdir(ROOT)
 out=ROOT/'build';out.mkdir(exist_ok=True)
 dl=pathlib.Path(os.environ.get('DL',ROOT/'.tools'))
 def generate_build_config(root,out,debug):
-    src=root/'app/src/main/java/io/github/tancan1998/umusic/BuildConfig.java'
+    # Generated, never checked in: the mode is a property of this build, not of the source.
+    src=out/'BuildConfig.java'
     src.write_text(
         'package io.github.tancan1998.umusic;\n'
         'final class BuildConfig {\n'
         '    static final boolean DEBUG = %s;\n'
         '}\n' % ('true' if debug else 'false'))
     print('build mode','debug' if debug else 'release')
+    return src
 
 def run(args,log):
  with (out/log).open('w') as f:p=subprocess.run([str(a) for a in args],stdout=f,stderr=subprocess.STDOUT)
@@ -26,7 +28,7 @@ sources=list((ROOT/'app/src/main/java').rglob('*.java'))
 # A single boolean decides whether the diagnostic scaffolding ships. CI always builds
 # release; local runs default to debug so the timing hooks stay reachable.
 debug=os.environ.get('UMUSIC_DEBUG','1') not in ('0','false','False')
-generate_build_config(ROOT,out,debug)
+sources.append(str(generate_build_config(ROOT,out,debug)))
 run(['javac','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',classes]+sources,'javac.log')
 run(['jar','cf',out/'code.jar','-C',classes,'.'],'jar.log')
 dex=out/'dex';shutil.rmtree(dex,ignore_errors=True);dex.mkdir()

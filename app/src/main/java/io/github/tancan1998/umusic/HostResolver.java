@@ -25,8 +25,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class HostResolver {
     private static final String TAG="UMusic";
+    /**
+     * Measurement aid: holds the scan back briefly so the network path can finish first and
+     * its latency becomes observable. Off by default and never counted as adaptation time —
+     * folding it into the reported duration would make the number lie to the user.
+     */
+    static final long MEASURE_SCAN_DELAY_MS=Long.getLong("umusic.measure.scanDelayMs",0L);
     private static final String PREFS="umusic-host-adapt";
-    private static final String KEY_NOTIFIED="notified";
+    /** Separate flags: telling the user a scan is running must not suppress the result. */
+    private static final String KEY_NOTIFIED_PENDING="notified-pending";
+    private static final String KEY_NOTIFIED_DONE="notified-done";
 
     private final Context context;
     private final HostDb db;
@@ -39,6 +47,12 @@ final class HostResolver {
     private final AtomicBoolean resolving=new AtomicBoolean();
     private final SharedPreferences prefs;
     private volatile HostDb.Record current;
+    private volatile String state="idle";
+    private volatile long lastElapsedMs=-1;
+    private volatile boolean recorded;
+    private volatile String peekTrace="";
+    private volatile String lastSource="";
+    private volatile long lastScanMs=-1,lastRemoteMs=-1;
 
     HostResolver(Context context,HostDb db,int versionCode,String versionName,
                  HostValidator validator,HostScanner scanner){
@@ -51,7 +65,9 @@ final class HostResolver {
         this.prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         // One worker for network probes; the scanner manages its own bounded pool so the two
         // never compete for the same threads.
-        this.pool=Executors.newSingleThreadExecutor(r->{
+        // Two threads: the task that drives a resolution blocks while waiting for the
+        // remote race, so a single-threaded pool would dead-lock against itself.
+        this.pool=Executors.newFixedThreadPool(2,r->{
             Thread t=new Thread(r,"umusic-resolve");
             t.setPriority(Thread.MIN_PRIORITY);
             t.setDaemon(true);
@@ -59,6 +75,7 @@ final class HostResolver {
         });
     }
 
+    /** The host build number. Only reliable after the process is fully attached. */
     static int installedVersionCode(Context context){
         try{
             PackageInfo info=context.getPackageManager().getPackageInfo("com.tencent.qqmusic",0);
@@ -76,8 +93,18 @@ final class HostResolver {
     /** The record for this build, or null when nothing trustworthy is known yet. */
     HostDb.Record peek(){
         if(current!=null)return current;
+        long start=System.nanoTime();
         HostDb.Record stored=db.find(versionCode);
-        if(stored!=null&&validate(stored))current=stored;
+        if(!recorded)peekTrace="find="+(stored==null?"null":"hit")+" idx="+db.index().size();
+        if(stored!=null&&validate(stored)){
+            current=stored;
+            if(!recorded){
+                recorded=true;
+                lastElapsedMs=Math.max(0,(System.nanoTime()-start)/1_000_000L);
+                lastSource="stored";
+                announceDone(stored,lastElapsedMs);
+            }
+        }
         return current;
     }
 
@@ -90,10 +117,48 @@ final class HostResolver {
      */
     void ensure(boolean allowScan){
         HostDb.Record stored=peek();
-        if(stored!=null||!resolving.compareAndSet(false,true))return;
+        if(stored!=null){state="stored:"+stored.versionCode;return;}
+        if(!resolving.compareAndSet(false,true)){state="busy";return;}
+        state="started";
         long started=System.currentTimeMillis();
-        announceIfNeeded(allowScan,started);
+        announceIfNeeded();
         pool.execute(()->resolve(allowScan,started));
+    }
+
+    /**
+     * The record for this build, blocking until one exists or the work fails.
+     *
+     * <p>Used by the settings integration, which must finish installing its hooks in one
+     * pass and therefore cannot wait for a callback. The store answers immediately when it
+     * can; otherwise the same race as {@link #ensure} runs and the winner is persisted.
+     */
+    HostDb.Record require(long timeoutMs){
+        HostDb.Record stored=peek();
+        if(stored!=null)return stored;
+        long started=System.currentTimeMillis();
+        try{
+            long remoteFlag[]=new long[]{0};
+            java.util.concurrent.Future<HostDb.Record> remote=pool.submit(
+                    ()->new HostDbRemote(pool).fetch(versionCode,remoteFlag));
+            HostDb.Record scanned=scanner.scan(versionCode,versionName,false,timeoutMs);
+            HostDb.Record chosen=null;
+            if(scanned!=null&&validate(scanned))chosen=scanned;
+            if(chosen==null){
+                try{
+                    HostDb.Record fetched=remote.get(Math.max(1,timeoutMs),java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if(fetched!=null&&validate(fetched))chosen=fetched;
+                }catch(Throwable ignored){}
+            }else{
+                remote.cancel(true);
+            }
+            if(chosen!=null){
+                adopt(chosen,started);
+                return current;
+            }
+        }catch(Throwable t){
+            if(BuildConfig.DEBUG)Log.w(TAG,"require failed",t);
+        }
+        return null;
     }
 
     private void resolve(boolean allowScan,long started){
@@ -102,12 +167,32 @@ final class HostResolver {
             if(!allowScan){
                 // Cold start: only the published database, never a scan.
                 fromRemote=new HostDbRemote(pool).fetch(versionCode,null);
+                state="remote:"+(fromRemote==null?"null":"ok");
                 if(fromRemote!=null&&validate(fromRemote))adopt(fromRemote,started);
                 return;
             }
+            long remoteFlag[]=new long[]{0};
             java.util.concurrent.Future<HostDb.Record> remote=pool.submit(
-                    ()->new HostDbRemote(pool).fetch(versionCode,null));
+                    ()->new HostDbRemote(pool).fetch(versionCode,remoteFlag));
+            // Measurement only, and accounted for separately so the reported duration stays
+            // truthful.
+            long heldBack=0;
+            if(BuildConfig.DEBUG&&MEASURE_SCAN_DELAY_MS>0){
+                long before=System.currentTimeMillis();
+                try{Thread.sleep(MEASURE_SCAN_DELAY_MS);}catch(InterruptedException ignored){}
+                heldBack=System.currentTimeMillis()-before;
+            }
+            long scanStart=System.currentTimeMillis();
             HostDb.Record scanned=scanner.scan(versionCode,versionName,false,0);
+            lastScanMs=System.currentTimeMillis()-scanStart;
+            // Measurement only: waits briefly for the mirror so its latency can be read even
+            // when the scan wins. The wait is excluded from the reported duration below.
+            if(BuildConfig.DEBUG&&MEASURE_SCAN_DELAY_MS>0&&remoteFlag[0]==0){
+                long waitStart=System.currentTimeMillis();
+                try{remote.get(MEASURE_SCAN_DELAY_MS,java.util.concurrent.TimeUnit.MILLISECONDS);}catch(Throwable ignored){}
+                heldBack+=System.currentTimeMillis()-waitStart;
+            }
+            if(remoteFlag[0]>0)lastRemoteMs=remoteFlag[0];
             HostDb.Record chosen=null;
             if(scanned!=null&&validate(scanned))chosen=scanned;
             if(chosen==null){
@@ -118,8 +203,10 @@ final class HostResolver {
             }else{
                 remote.cancel(true);
             }
-            if(chosen!=null)adopt(chosen,started);
+            state="chosen:"+(chosen==null?"null":chosen.source);
+            if(chosen!=null)adopt(chosen,started+heldBack);
         }catch(Throwable t){
+            state="error:"+t.getClass().getSimpleName();
             if(BuildConfig.DEBUG)Log.w(TAG,"resolve failed",t);
         }finally{
             resolving.set(false);
@@ -128,6 +215,11 @@ final class HostResolver {
 
     private void adopt(HostDb.Record record,long started){
         record.createdAt=System.currentTimeMillis();
+        if(!recorded){
+            recorded=true;
+            lastElapsedMs=record.createdAt-started;
+            lastSource=record.source;
+        }
         db.put(record);
         db.prune(versionCode);
         current=record;
@@ -144,24 +236,47 @@ final class HostResolver {
         return !record.roles.isEmpty();
     }
 
-    private void announceIfNeeded(boolean allowScan,long started){
-        if(allowScan)return;    // the settings path reports completion instead
-        if(prefs.getBoolean(KEY_NOTIFIED,false))return;
+    /**
+     * Tells the user once that adaptation is running in the background.
+     *
+     * <p>Fired whenever a resolution actually starts from a cold store, whichever path
+     * triggered it: at that moment the module is working and the user would otherwise see
+     * the feature silently missing.
+     */
+    private void announceIfNeeded(){
+        if(prefs.getBoolean(KEY_NOTIFIED_PENDING,false))return;
         main.post(()->{
             try{android.widget.Toast.makeText(context,"U 音后台自动适配中",android.widget.Toast.LENGTH_SHORT).show();}
             catch(Throwable ignored){}
         });
-        prefs.edit().putBoolean(KEY_NOTIFIED,true).apply();
+        prefs.edit().putBoolean(KEY_NOTIFIED_PENDING,true).apply();
     }
 
     private void announceDone(HostDb.Record record,long elapsed){
-        if(prefs.getBoolean(KEY_NOTIFIED,false))return;   // already told once
+        if(prefs.getBoolean(KEY_NOTIFIED_DONE,false))return;   // one result notice per device
         main.post(()->{
             try{android.widget.Toast.makeText(context,"U 音适配完成，耗时 "+elapsed+" ms",android.widget.Toast.LENGTH_SHORT).show();}
             catch(Throwable ignored){}
         });
-        prefs.edit().putBoolean(KEY_NOTIFIED,true).apply();
+        prefs.edit().putBoolean(KEY_NOTIFIED_DONE,true).apply();
     }
+
+    /** Short status for the diagnostics panel; not used for control flow. */
+    String state(){return state;}
+
+    /** Milliseconds the last successful adaptation took, or -1 when none ran in this process. */
+    long lastElapsedMs(){return lastElapsedMs;}
+
+    /** Where that adaptation came from: stored, remote, or scan. */
+    String lastSource(){return lastSource;}
+
+    String peekTrace(){return peekTrace;}
+
+    String remoteError(){return HostDbRemote.lastError;}
+
+    long lastScanMs(){return lastScanMs;}
+
+    long lastRemoteMs(){return lastRemoteMs;}
 
     void shutdown(){pool.shutdownNow();}
 }

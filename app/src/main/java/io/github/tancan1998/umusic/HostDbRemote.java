@@ -32,10 +32,27 @@ final class HostDbRemote {
     private static final int CONNECT_TIMEOUT_MS=3000;
     private static final int READ_TIMEOUT_MS=3000;
 
+    /** Debug-only: last failure across mirrors, exposed through the resolver. */
+    static volatile String lastError="";
+
     private final java.util.concurrent.ExecutorService pool;
 
-    HostDbRemote(java.util.concurrent.ExecutorService pool){
-        this.pool=pool;
+    /**
+     * Mirrors run on their own threads.
+     *
+     * <p>Sharing the caller's pool would dead-lock whenever that pool is single-threaded: the
+     * caller blocks on the fetch result while the mirror tasks wait for the same thread.
+     */
+    private static final java.util.concurrent.ExecutorService MIRROR_POOL=
+            java.util.concurrent.Executors.newCachedThreadPool(r->{
+                Thread t=new Thread(r,"umusic-mirror");
+                t.setPriority(Thread.MIN_PRIORITY);
+                t.setDaemon(true);
+                return t;
+            });
+
+    HostDbRemote(java.util.concurrent.ExecutorService ignored){
+        this.pool=MIRROR_POOL;
     }
 
     /**
@@ -54,10 +71,11 @@ final class HostDbRemote {
                     long start=System.currentTimeMillis();
                     try{
                         HostDb.Record record=download(url);
+                        if(record==null&&BuildConfig.DEBUG&&lastError.isEmpty())lastError="null-response";
                         if(BuildConfig.DEBUG&&timingOut!=null&&timingOut[0]==0)
                             timingOut[0]=System.currentTimeMillis()-start;
                         return record;
-                    }catch(Throwable t){return null;}
+                    }catch(Throwable t){if(BuildConfig.DEBUG)lastError=t.getClass().getSimpleName()+":"+t.getMessage();return null;}
                 }
             }));
         }
