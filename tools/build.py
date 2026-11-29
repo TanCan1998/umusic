@@ -44,7 +44,9 @@ icon=ROOT/'app/src/main/res/drawable-nodpi/ic_launcher.png'
 im=Image.new('RGB',(192,192),'#0c473a');d=ImageDraw.Draw(im);d.rounded_rectangle((34,32,158,160),radius=28,fill='#25d4a1');d.ellipse((67,115,94,142),fill='#ffffff');d.rectangle((87,59,97,128),fill='#ffffff');d.polygon([(88,58),(131,48),(131,66),(88,77)],fill='#ffffff');im.save(icon)
 files=['AndroidManifest.xml='+str(out/'AndroidManifest.xml'),'classes.dex='+str(dex/'classes.dex'),'resources.arsc='+str(out/'resources.arsc'),'res/drawable-nodpi/ic_launcher.png='+str(icon)]
 files += ['META-INF/xposed/'+p.name+'='+str(p) for p in meta.iterdir()]
-hostdb=ROOT/'app/src/main/assets/hostdb'
+# The repository copy is the single source of truth; the APK carries a snapshot of it so
+# a known host build never needs the network.
+hostdb=ROOT/'hostdb'
 if hostdb.is_dir():
     for entry in sorted(hostdb.glob('*.json')):
         files.append('assets/hostdb/'+entry.name+'='+str(entry))

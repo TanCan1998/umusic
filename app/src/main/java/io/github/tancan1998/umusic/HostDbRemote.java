@@ -20,10 +20,14 @@ import org.json.JSONObject;
  * only means the caller falls back to discovery.
  */
 final class HostDbRemote {
-    /** jsDelivr fronts the repository with a CDN; raw.githubusercontent is the fallback. */
+    /**
+     * The database ships in the module's own repository, so the same commit that releases an
+     * APK also carries the records it knows about. jsDelivr fronts it with a CDN and
+     * raw.githubusercontent serves the file directly; both are requested at once.
+     */
     private static final String[] MIRRORS={
-        "https://cdn.jsdelivr.net/gh/TanCan1998/umusic-hostdb@main/hosts/%d.json",
-        "https://raw.githubusercontent.com/TanCan1998/umusic-hostdb/main/hosts/%d.json"
+        "https://cdn.jsdelivr.net/gh/TanCan1998/umusic@main/hostdb/%d.json",
+        "https://raw.githubusercontent.com/TanCan1998/umusic/main/hostdb/%d.json"
     };
     private static final int CONNECT_TIMEOUT_MS=3000;
     private static final int READ_TIMEOUT_MS=3000;
@@ -87,7 +91,7 @@ final class HostDbRemote {
             connection=(HttpURLConnection)new URL(url).openConnection();
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
-            connection.setRequestProperty("User-Agent","umusic-hostdb");
+            connection.setRequestProperty("User-Agent","umusic");
             connection.setInstanceFollowRedirects(true);
             int status=connection.getResponseCode();
             if(status!=200)return null;
