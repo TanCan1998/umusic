@@ -61,11 +61,11 @@ final class HostValidator {
     }
 
     /** One no-argument instance method returning int: the splash decision. */
+    /** Counts every no-argument method of that return type; the gate mixes static and not. */
     private static boolean hasMethod(Class<?> type,Class<?> returnType){
         int found=0;
         for(Method m:type.getDeclaredMethods()){
             if(m.getParameterCount()!=0)continue;
-            if(Modifier.isStatic(m.getModifiers()))continue;
             if(m.getReturnType()==returnType)found++;
         }
         return found==1;
@@ -75,7 +75,6 @@ final class HostValidator {
         int found=0;
         for(Method m:type.getDeclaredMethods()){
             if(m.getParameterCount()!=0)continue;
-            if(Modifier.isStatic(m.getModifiers()))continue;
             if(m.getReturnType()==boolean.class)found++;
         }
         return found>=1;

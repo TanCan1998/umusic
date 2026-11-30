@@ -138,14 +138,31 @@ final class HostDbRemote {
     }
 
     /** Reads the bundled snapshot that ships inside the APK. */
-    static List<HostDb.Record> readBundled(android.content.Context context){
+    /**
+     * Reads the snapshot carried inside the module APK.
+     *
+     * <p>The module runs inside the host, so {@code context.getAssets()} would enumerate the
+     * host's assets, which never contain our files. The module's own APK is opened through a
+     * fresh {@link android.content.res.AssetManager} instead.
+     */
+    static List<HostDb.Record> readBundled(android.content.Context context,String moduleApkPath){
         List<HostDb.Record> out=new ArrayList<>();
+        android.content.res.AssetManager assets=null;
         try{
-            String[] names=context.getAssets().list("hostdb");
+            assets=android.content.res.AssetManager.class.getConstructor().newInstance();
+            java.lang.reflect.Method addAssetPath=android.content.res.AssetManager.class
+                    .getMethod("addAssetPath",String.class);
+            addAssetPath.invoke(assets,moduleApkPath);
+        }catch(Throwable t){
+            if(BuildConfig.DEBUG)android.util.Log.w("UMusic","module assets unavailable",t);
+            return out;
+        }
+        try{
+            String[] names=assets.list("hostdb");
             if(names==null)return out;
             for(String name:names){
                 if(!name.endsWith(".json"))continue;
-                try(InputStream in=context.getAssets().open("hostdb/"+name)){
+                try(InputStream in=assets.open("hostdb/"+name)){
                     String body=read(in);
                     HostDb.Record record=HostDb.Record.fromJson(new JSONObject(body));
                     if(record!=null){

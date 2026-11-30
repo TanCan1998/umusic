@@ -101,7 +101,8 @@ public final class Entry extends XposedModule {
         String name=HostResolver.installedVersionName(app);
         HostDb db=new HostDb(app);
         // Always merge: a known build must never need the network or a scan.
-        db.merge(HostDbRemote.readBundled(app));
+        String moduleApk=getModuleApplicationInfo()==null?null:getModuleApplicationInfo().sourceDir;
+        db.merge(HostDbRemote.readBundled(app,moduleApk));
         db.prune(code);
         Class<?> base=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.BaseSettingPackage",false,loader);
         Class<?> provider=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingProvider",false,loader);
@@ -171,8 +172,10 @@ public final class Entry extends XposedModule {
                 return;
             }
             resolver.ensure(true);
-            if(settingsInstalled.compareAndSet(false,true))
+            if(settingsInstalled.compareAndSet(false,true)){
                 HostSettings.install(this,loader,resolver.peek(),validator);
+                installSplash(loader);
+            }
         }catch(Throwable t){
             resolverReady.set(false);
             Log.w(TAG,"resolver init failed",t);
@@ -223,6 +226,8 @@ public final class Entry extends XposedModule {
     synchronized void hit(String feature){state(feature).hits++;flush(false);}
     synchronized void warning(String feature,String target,Throwable error){state(feature).error+=target+": "+error.getClass().getSimpleName()+"; ";Log.w(TAG,target,error);}
     synchronized void note(String feature,String detail){state(feature).error+=detail+"; ";}
+    /** Debug-only tracing: logged, never folded into the diagnostics counters. */
+    void debug(String feature,String detail){if(BuildConfig.DEBUG)Log.i(TAG,feature+" "+detail);}
     void replace(final String feature,String owner,String name,final Class<?> ret,final Object value,String...types){
         state(feature).expected++;
         try{
@@ -244,11 +249,8 @@ public final class Entry extends XposedModule {
         if(n.equals("boolean"))return boolean.class;if(n.equals("int"))return int.class;return Class.forName(n,false,loader);
     }
     private void install(ClassLoader cl){
-        // The splash gate lives in an obfuscated class, but its log tag does not change and is
-        // unique to that class across the whole package, so it is the discovery key. Only the
-        // decision method is hooked: it is the single no-argument method returning int, and a
-        // non-zero value is what the host itself treats as "do not show".
-        installSplash(cl);
+        // The splash gate needs the host record, so it is installed once the resolver is
+        // ready rather than here; see ensureResolver.
         replace("shake","com.tencentmusic.ad.tmead.core.widget.interactive.ShakeSensor","register",boolean.class,false);
         String mask="com.tencent.qqmusic.business.ad.recommend.TMEMaskAdManager";
         replace("mask",mask,"L",boolean.class,false);

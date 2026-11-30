@@ -238,7 +238,7 @@ final class UiFeatures {
             if(method.getReturnType()!=ret)throw new NoSuchMethodException("return mismatch");
             module.hook(method).setId("umusic-ui-"+owner.getName()+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);
             module.installed(f);
-            if(BuildConfig.DEBUG)android.util.Log.i("UMusic","hook "+f+" "+owner.getSimpleName()+"#"+signature(method));
+            // Registration already increments the installed counter, so no extra log is needed.
             try{module.deoptimize(method);}catch(Throwable ignored){}
             return true;
         }catch(Throwable t){module.warning(f,owner.getName()+"#"+name,t);return false;}

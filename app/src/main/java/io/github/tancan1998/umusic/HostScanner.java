@@ -143,10 +143,11 @@ final class HostScanner {
         try{
             if(java.lang.reflect.Modifier.isAbstract(type.getModifiers()))return false;
             if(type.getSuperclass()!=Object.class||type.getInterfaces().length!=0)return false;
+            // The gate is one no-argument int method plus at least one boolean helper; some of
+            // them are static, so the check must not filter on the modifier.
             int ints=0,booleans=0;
             for(java.lang.reflect.Method m:type.getDeclaredMethods()){
                 if(m.getParameterCount()!=0)continue;
-                if(java.lang.reflect.Modifier.isStatic(m.getModifiers()))continue;
                 if(m.getReturnType()==int.class)ints++;
                 else if(m.getReturnType()==boolean.class)booleans++;
             }
