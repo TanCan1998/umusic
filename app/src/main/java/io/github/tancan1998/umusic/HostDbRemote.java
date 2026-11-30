@@ -152,7 +152,13 @@ final class HostDbRemote {
             assets=android.content.res.AssetManager.class.getConstructor().newInstance();
             java.lang.reflect.Method addAssetPath=android.content.res.AssetManager.class
                     .getMethod("addAssetPath",String.class);
-            addAssetPath.invoke(assets,moduleApkPath);
+            Object cookie=addAssetPath.invoke(assets,moduleApkPath);
+            // A zero cookie means the path was rejected; without a check the empty asset set
+            // looks exactly like "the APK carries no records".
+            if(cookie instanceof Integer&&(Integer)cookie==0){
+                if(BuildConfig.DEBUG)android.util.Log.w("UMusic","addAssetPath rejected "+moduleApkPath);
+                return out;
+            }
         }catch(Throwable t){
             if(BuildConfig.DEBUG)android.util.Log.w("UMusic","module assets unavailable",t);
             return out;

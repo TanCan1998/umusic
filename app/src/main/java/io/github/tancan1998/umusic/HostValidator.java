@@ -34,6 +34,12 @@ final class HostValidator {
         }catch(Throwable t){return null;}
     }
 
+    /** True when this role has a structural rule; unknown roles are not judged here. */
+    boolean known(String role){
+        return "settings.drawer".equals(role)||"settings.page".equals(role)
+                ||"settings.carrier".equals(role)||"splash.gate".equals(role);
+    }
+
     boolean accepts(String role,Class<?> type){
         if(type==null)return false;
         switch(role){

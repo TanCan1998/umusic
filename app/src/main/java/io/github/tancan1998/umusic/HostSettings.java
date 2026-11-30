@@ -157,7 +157,7 @@ final class HostSettings {
      */
     private Class<?> carrierOf(ClassLoader cl)throws Exception{
         if(record!=null&&validator!=null){
-            Class<?> stored=validator.resolve("settings.carrier",record.role("settings.carrier"));
+            Class<?> stored=validator.resolve("settings.carrier",record.owner("settings.carrier"));
             if(stored!=null)return stored;
         }
         return scanCarrier(cl);
@@ -201,7 +201,7 @@ final class HostSettings {
      */
     private Class<?> packageClassOf(String role,Class<?> fragment,ClassLoader cl)throws Exception{
         if(record!=null&&validator!=null){
-            Class<?> stored=validator.resolve(role,record.role(role));
+            Class<?> stored=validator.resolve(role,record.owner(role));
             if(stored!=null)return stored;
         }
         return scanPackageClass(fragment);

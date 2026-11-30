@@ -165,7 +165,7 @@ public class HostDbTest {
  static HostDb.Record rec(int code,String source,boolean verified,long at){
    HostDb.Record r=new HostDb.Record();
    r.versionCode=code;r.versionName="v"+code;r.source=source;r.verified=verified;r.createdAt=at;
-   r.roles.put("settings.page","com.tencent.qqmusic.fragment.morefeatures.settings.packages.f");
+   r.put("settings.page",new HostDb.Target("com.tencent.qqmusic.fragment.morefeatures.settings.packages.f","",""));
    return r;
  }
  public static void main(String[] args)throws Exception {
@@ -174,7 +174,7 @@ public class HostDbTest {
   db.put(rec(7755,"scan",false,100));
   HostDb.Record got=db.find(7755);
   check(got!=null&&got.source.equals("scan"),"round trip keeps the scan record");
-  check("com.tencent.qqmusic.fragment.morefeatures.settings.packages.f".equals(got.role("settings.page")),"role survives JSON");
+  check("com.tencent.qqmusic.fragment.morefeatures.settings.packages.f".equals(got.owner("settings.page")),"role survives JSON");
   db.put(rec(7755,"bundled",true,50));
   check(db.find(7755).verified,"verified record wins even when older");
   db.put(rec(7755,"scan",false,999));

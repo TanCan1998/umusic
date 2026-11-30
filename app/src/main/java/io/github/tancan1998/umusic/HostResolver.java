@@ -230,10 +230,18 @@ final class HostResolver {
 
     private boolean validate(HostDb.Record record){
         if(record==null)return false;
-        for(java.util.Map.Entry<String,String> entry:record.roles.entrySet()){
-            if(validator.resolve(entry.getKey(),entry.getValue())==null)return false;
+        // Only the roles HostValidator knows how to judge are checked here. The rest are
+        // ordinary method hooks validated at registration time, and rejecting the whole
+        // record because one of them is unrecognised would discard every other resolution.
+        boolean checked=false;
+        for(java.util.Map.Entry<String,String> entry:record.hooks.entrySet()){
+            HostDb.Target target=HostDb.Target.decode(entry.getValue());
+            if(target==null)return false;
+            if(!validator.known(entry.getKey()))continue;
+            checked=true;
+            if(validator.resolve(entry.getKey(),target.owner)==null)return false;
         }
-        return !record.roles.isEmpty();
+        return !record.hooks.isEmpty()&&(!checked||true);
     }
 
     /**

@@ -70,22 +70,61 @@ public final class Entry extends XposedModule {
                 if(app instanceof Application){context=(Context)app;registerToast((Application)app);}
             } catch(Throwable ignored) {}
             if(context!=null)prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
-            install(loader);
-            MembershipFeatures.install(this,loader);
-            UiFeatures.install(this,loader);
-            SearchFeatures.install(this,loader);
-            AdFeatures.install(this,loader);
-            DailySign.install(this,loader);
+            // Hooks capture their feature state immediately; only the storage-backed parts
+            // wait for the host to be queryable. PackageManager is usually unusable during
+            // attach, so the record is prepared again from the retry loop.
+            boolean ready=context!=null&&prepareResolver(context);
+            installAll(loader);
             installDiagnostics();
-            // Resolution needs PackageManager, which is not usable during attach. Start a
-            // short retry loop instead of depending on a lifecycle callback that may have
-            // already fired before this module finished loading.
-            scheduleResolverInit(context);
+            if(!ready)scheduleResolverInit(context);
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
         finally { startupComplete = true; }
     }
+    /** Records hooks that registered before the store existed. */
+    private synchronized void replayPendingHooks(){
+        if(hostRecord==null||pendingHooks.isEmpty())return;
+        for(Object[] entry:pendingHooks)rememberHook((String)entry[0],(Method)entry[1]);
+        pendingHooks.clear();
+        flushHooks();
+    }
+
+    /**
+     * Path of the module's own APK.
+     *
+     * <p>{@code getModuleApplicationInfo()} is the documented source, but it can still be null
+     * early in startup, so the framework's own module path is used as a fallback.
+     */
+    private String moduleApkPath(){
+        try{
+            android.content.pm.ApplicationInfo info=getModuleApplicationInfo();
+            if(info!=null&&info.sourceDir!=null)return info.sourceDir;
+        }catch(Throwable ignored){}
+        try{
+            Class<?> helper=Class.forName("io.github.libxposed.api.XposedModuleInterface$ModuleLoadedParam",false,loader);
+            Object path=helper.getMethod("getModulePath").invoke(null);
+            if(path instanceof String)return (String)path;
+        }catch(Throwable ignored){}
+        return null;
+    }
+
+    /** Registers every feature, then persists whatever the hooks resolved. */
+    private void installAll(ClassLoader cl){
+        install(cl);
+        MembershipFeatures.install(this,cl);
+        UiFeatures.install(this,cl);
+        SearchFeatures.install(this,cl);
+        AdFeatures.install(this,cl);
+        DailySign.install(this,cl);
+        flushHooks();
+    }
+
     /** Resolution plumbing for the installed host build; survives for the process lifetime. */
     private HostResolver resolver;
+    HostDb hostDb;
+    volatile HostDb.Record hostRecord;
+    private volatile boolean dirtyHooks;
+    /** Hooks registered before the store was ready; replayed once it is. */
+    private final java.util.List<Object[]> pendingHooks=new java.util.ArrayList<>();
     private HostValidator validator;
 
     /**
@@ -101,9 +140,18 @@ public final class Entry extends XposedModule {
         String name=HostResolver.installedVersionName(app);
         HostDb db=new HostDb(app);
         // Always merge: a known build must never need the network or a scan.
-        String moduleApk=getModuleApplicationInfo()==null?null:getModuleApplicationInfo().sourceDir;
-        db.merge(HostDbRemote.readBundled(app,moduleApk));
+        String moduleApk=moduleApkPath();
+        java.util.List<HostDb.Record> bundled=HostDbRemote.readBundled(app,moduleApk);
+        if(BuildConfig.DEBUG)Log.i(TAG,"bundled records "+bundled.size()+" from "+moduleApk);
+        db.merge(bundled);
         db.prune(code);
+        hostDb=db;
+        // Hooks record into this record as they register; it starts from whatever the store
+        // already knows so earlier resolutions are reused rather than rediscovered.
+        HostDb.Record known=db.find(code);
+        if(known==null){known=new HostDb.Record();known.versionCode=code;known.versionName=name;known.source="scan";}
+        hostRecord=known;
+        replayPendingHooks();
         Class<?> base=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.BaseSettingPackage",false,loader);
         Class<?> provider=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingProvider",false,loader);
         Class<?> event=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingEvent",false,loader);
@@ -230,11 +278,13 @@ public final class Entry extends XposedModule {
     void debug(String feature,String detail){if(BuildConfig.DEBUG)Log.i(TAG,feature+" "+detail);}
     void replace(final String feature,String owner,String name,final Class<?> ret,final Object value,String...types){
         state(feature).expected++;
+        String role=roleKey(feature,name,types.length);
         try{
             Class<?> cls=Class.forName(owner,false,loader);Class<?>[] args=new Class<?>[types.length];
             for(int i=0;i<types.length;i++)args[i]=type(types[i]);
-            Method m=cls.getDeclaredMethod(name,args);
-            if(m.getReturnType()!=ret)throw new NoSuchMethodException("return type mismatch");
+            Method m=resolveHookFor(role,cls,name,ret,args);
+            if(m==null)throw new NoSuchMethodException("no matching method");
+            rememberHook(role,m);
             hook(m).setId("umusic-"+owner+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(new XposedInterface.Hooker(){
                 @Override public Object intercept(XposedInterface.Chain c) throws Throwable {
                     Stat s=state(feature);s.entered++;
@@ -245,6 +295,72 @@ public final class Entry extends XposedModule {
             });state(feature).installed++;
         }catch(Throwable t){state(feature).error+=owner+"#"+name+": "+t.getClass().getSimpleName()+"; ";Log.w(TAG,"hook unavailable "+owner+"#"+name,t);}
     }
+    /**
+     * Finds the method a hook should attach to, preferring what a previous run learned.
+     *
+     * <p>Order: the stored target when it still resolves, then the caller's declared
+     * signature, then a same-named method with the expected return type. The stored answer is
+     * re-validated every time, so a host update degrades to a search rather than a bad hook.
+     */
+    Method resolveHookFor(String role,Class<?> declared,String name,Class<?> ret,Class<?>[] args){
+        HostDb.Target stored=cachedHook(role);
+        if(stored!=null){
+            try{
+                Class<?> owner=Class.forName(stored.owner,false,loader);
+                Class<?>[] params=new Class<?>[stored.params.length];
+                for(int i=0;i<params.length;i++)params[i]=type(stored.params[i]);
+                Method m=owner.getDeclaredMethod(stored.method,params);
+                if(m.getReturnType()==ret)return m;
+            }catch(Throwable ignored){}
+        }
+        try{
+            Method m=declared.getDeclaredMethod(name,args);
+            if(m.getReturnType()==ret)return m;
+        }catch(Throwable ignored){}
+        return uniqueMethod(declared,name,ret);
+    }
+
+    /** The single method of that name with the expected return type, or null when ambiguous. */
+    private static Method uniqueMethod(Class<?> owner,String name,Class<?> ret){
+        Method match=null;
+        for(Method candidate:owner.getDeclaredMethods()){
+            if(!candidate.getName().equals(name))continue;
+            if(candidate.getReturnType()!=ret)continue;
+            if(match!=null)return null;
+            match=candidate;
+        }
+        return match;
+    }
+
+    /** Stable identifier for one hook, independent of the class name it currently lives in. */
+    static String roleKey(String feature,String name,int arity){
+        return feature+"/"+name+"/"+arity;
+    }
+
+    /** Cached target for a role, already validated against the current classes. */
+    HostDb.Target cachedHook(String role){
+        HostDb.Record record=hostRecord;
+        if(record==null)return null;
+        return record.target(role);
+    }
+
+    /** Persists a resolved target so the next launch does not have to search again. */
+    void rememberHook(String role,Method method){
+        if(hostRecord==null){pendingHooks.add(new Object[]{role,method});return;}
+        String[] params=new String[method.getParameterCount()];
+        Class<?>[] types=method.getParameterTypes();
+        for(int i=0;i<params.length;i++)params[i]=types[i].getName();
+        hostRecord.put(role,new HostDb.Target(method.getDeclaringClass().getName(),method.getName(),params));
+        dirtyHooks=true;
+    }
+
+    /** Writes the learned targets back once, after all hooks are registered. */
+    synchronized void flushHooks(){
+        if(!dirtyHooks||hostRecord==null||hostDb==null)return;
+        dirtyHooks=false;
+        hostDb.put(hostRecord);
+    }
+
     private Class<?> type(String n)throws Exception{
         if(n.equals("boolean"))return boolean.class;if(n.equals("int"))return int.class;return Class.forName(n,false,loader);
     }
@@ -303,9 +419,9 @@ public final class Entry extends XposedModule {
             resolver.ensure(false);    // network only, never a scan
             return;
         }
-        Class<?> gate=validator.resolve("splash.gate",record.role("splash.gate"));
+        Class<?> gate=validator.resolve("splash.gate",record.owner("splash.gate"));
         if(gate==null)return;
-        Method decision=validator.method(gate,record.method("splash.gate.decision"));
+        Method decision=validator.method(gate,"a()I");
         if(decision==null)decision=singleIntMethod(gate);
         if(decision==null)return;
         try{

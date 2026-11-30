@@ -225,18 +225,13 @@ final class UiFeatures {
     }
     private static boolean register(String f,Class<?> owner,String name,Class<?> ret,Work body,Class<?>...args){
         module.expected(f);
-        Method method=null;
-        try{method=owner.getDeclaredMethod(name,args);if(method.getReturnType()!=ret)method=null;}
-        catch(Throwable ignored){}
-        // The host reorders method signatures as well as renaming classes, so an exact miss
-        // falls back to a same-named method. Only a unique match is accepted: two methods
-        // sharing a name usually carry different meanings, and picking one would silently
-        // hook the wrong thing.
-        if(method==null)method=uniqueOverload(owner,name,ret,args);
+        String role=Entry.roleKey(f,name,args.length);
+        Method method=module.resolveHookFor(role,owner,name,ret,args);
         if(method==null){module.warning(f,owner.getName()+"#"+name,new NoSuchMethodException("no matching overload"));return false;}
         try{
             if(method.getReturnType()!=ret)throw new NoSuchMethodException("return mismatch");
             module.hook(method).setId("umusic-ui-"+owner.getName()+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);
+            module.rememberHook(role,method);
             module.installed(f);
             // Registration already increments the installed counter, so no extra log is needed.
             try{module.deoptimize(method);}catch(Throwable ignored){}

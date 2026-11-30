@@ -68,10 +68,9 @@ final class HostScanner {
             }
             if(needSplash){
                 Class<?> gate=findSplashGate();
-                if(gate!=null)record.roles.put("splash.gate",gate.getName());
+                if(gate!=null)record.put("splash.gate",new HostDb.Target(gate.getName(),"a",""));
             }
-            if(BuildConfig.DEBUG)record.methods.put("meta.scanMs",String.valueOf(System.currentTimeMillis()-started));
-            return record.roles.isEmpty()?null:record;
+            return record.hooks.isEmpty()?null:record;
         }finally{
             pool.shutdownNow();
             release(pool);
@@ -79,7 +78,7 @@ final class HostScanner {
     }
 
     private void putIfPresent(HostDb.Record record,String role,Class<?> type){
-        if(type!=null)record.roles.put(role,type.getName());
+        if(type!=null)record.put(role,new HostDb.Target(type.getName(),"",""));
     }
 
     private void release(Object ref){
