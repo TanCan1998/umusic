@@ -24,12 +24,23 @@ final class HostDb {
     private static final String STORE="umusic-host-db";
     private static final String INDEX="index";
     private static final String PREFIX="v";
+    private static final String PREFIX_NAME="n";
     private static final int KEEP_OLDER=5;
     private static final int KEEP_NEWER=10;
 
     private final SharedPreferences prefs;
 
+    private final Context context;
+
+    /** The host's version string, or null when the package manager cannot be reached. */
+    private String versionName(){
+        try{
+            return context.getPackageManager().getPackageInfo("com.tencent.qqmusic",0).versionName;
+        }catch(Throwable t){return null;}
+    }
+
     HostDb(Context context){
+        this.context=context;
         prefs=context.getSharedPreferences(STORE,Context.MODE_PRIVATE);
     }
 
@@ -147,8 +158,19 @@ final class HostDb {
     }
 
     /** The stored record for a host build, or null when this build was never seen. */
+    /**
+     * The record for one host build.
+     *
+     * <p>Lookup is by versionCode, with versionName as a fallback: the generated records key
+     * on the store's version string because the host's manifest cannot always be read, so a
+     * build recorded that way must still be found here.
+     */
     Record find(int versionCode){
         String raw=prefs.getString(PREFIX+versionCode,null);
+        if(raw==null){
+            String name=versionName();
+            if(name!=null&&!name.isEmpty())raw=prefs.getString(PREFIX_NAME+name,null);
+        }
         if(raw==null)return null;
         try{return Record.fromJson(new JSONObject(raw));}
         catch(Throwable t){return null;}
@@ -185,7 +207,13 @@ final class HostDb {
         }
         JSONObject json=record.toJson();
         if(json==null)return;
-        prefs.edit().putString(PREFIX+record.versionCode,json.toString()).apply();
+        android.content.SharedPreferences.Editor edit=prefs.edit();
+        edit.putString(PREFIX+record.versionCode,json.toString());
+        // A record generated from the store is keyed by versionName, so index it both ways.
+        if(record.versionName!=null&&!record.versionName.isEmpty()){
+            edit.putString(PREFIX_NAME+record.versionName,json.toString());
+        }
+        edit.apply();
         addToIndex(record.versionCode);
     }
 

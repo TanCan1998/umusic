@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "versionName": "21.0.5.8",
+  "source": "generated",
+  "verified": false,
+  "createdAt": 0,
+  "hooks": {
+    "splash.gate": "com/tencent/qqmusic/business/ad/splash/f#a",
+    "search.hot_ad": "com/tencent/qqmusic/fragment/search/q#i1",
+    "search.yuanbao": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#U4",
+    "search.ai_logo": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#E5",
+    "vip.remind": "com/tencent/qqmusic/dialog/vipremind/f#q"
+  },
+  "version": "21.0.5.8",
+  "apk": {
+    "size": 197762836,
+    "md5": "2142C1968A2760F22DE5D1D6386951CC"
+  }
+}

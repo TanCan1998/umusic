@@ -11,14 +11,23 @@ final class SearchFeatures {
     private static final String BANNER="com.tencent.qqmusic.business.ad.search.banner.k";
     private static final String EASTER="com.tencent.qqmusic.business.ad.search.b";
     static void install(Entry m,ClassLoader cl){
-        // P4 binds the actual C0 button. z5 is a separate asynchronous PAG appearance path.
+        // U4 creates the entry and is what actually shows it: it sets C0 visible and wires
+        // its click listener. Skipping it leaves the button unbound and hidden, which is what
+        // "close the yuanbao entry" means.
+        UiFeatures.register("yuanbao",ONLINE,"U4",void.class,c->{
+            if(!m.enabled("yuanbao"))return c.proceed();
+            m.entered("yuanbao");hideAi(c.getThisObject());UiFeatures.invoke(c.getThisObject(),"I4");m.hit("yuanbao");return null;
+        });
+        // E5 paints the AI assistant logo above the search box; skipping it keeps the PAG
+        // animation from ever being started.
+        UiFeatures.register("yuanbao",ONLINE,"E5",void.class,c->{
+            if(!m.enabled("yuanbao"))return c.proceed();
+            m.entered("yuanbao");hideAi(c.getThisObject());m.hit("yuanbao");return null;
+        },"boolean");
+        // Kept for hosts where the entry is bound here instead.
         UiFeatures.register("yuanbao",ONLINE,"P4",void.class,c->{
             Object result=c.proceed();hideAi(c.getThisObject());return result;
         });
-        UiFeatures.register("yuanbao",ONLINE,"z5",void.class,c->{
-            if(!m.enabled("yuanbao"))return c.proceed();
-            m.entered("yuanbao");hideAi(c.getThisObject());UiFeatures.invoke(c.getThisObject(),"I4");m.hit("yuanbao");return null;
-        },"int","java.lang.String");
         // The hot-word page shows its ad from i1(boolean); that is the call to skip. Older
         // builds routed the same decision through j1, so both shapes are attempted and the
         // first that exists wins.

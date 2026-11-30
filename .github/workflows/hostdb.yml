@@ -1,0 +1,88 @@
+name: Host database
+
+# Keeps hostdb/ in step with QQ Music releases. The store publish page carries the version,
+# the file's md5 and its size, so a new build can be found and analysed without a browser:
+# the APK's dex files are read with byte ranges, and each hook point is located by a string
+# literal that only that method mentions.
+
+on:
+  schedule:
+    # 03:17 UTC daily — an off-peak minute so the job rarely queues behind other work.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Re-extract even when the version is already recorded'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hostdb
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.14.0'
+
+      - name: Solve the publish CDN challenge once
+        run: node --version
+
+      - name: Detect the newest build
+        id: detect
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_host.py --only version | tee /tmp/detect.txt
+          version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if ls hostdb/*.json >/dev/null 2>&1 && grep -l "\"$version\"" hostdb/*.json >/dev/null 2>&1; then
+            echo "known=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "known=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Extract hook points
+        if: steps.detect.outputs.known == 'false' || inputs.force
+        env:
+          UMUSIC_CACHE: ${{ runner.temp }}/hostdb-cache
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_host.py --force > /tmp/extract.txt 2>&1 || {
+            tail -40 /tmp/extract.txt
+            exit 1
+          }
+          tail -20 /tmp/extract.txt
+          cp "$UMUSIC_CACHE"/*.json hostdb/ 2>/dev/null || true
+
+      - name: Record the build
+        if: steps.detect.outputs.known == 'false' || inputs.force
+        run: |
+          set -euo pipefail
+          git status --short hostdb/
+
+      - name: Commit and push
+        if: steps.detect.outputs.known == 'false' || inputs.force
+        env:
+          VERSION: ${{ steps.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain hostdb/)" ]; then
+            echo "hostdb unchanged"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add hostdb/
+          git commit -m "Record host hook points for QQ Music ${VERSION}"
+          git push
