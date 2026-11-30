@@ -19,11 +19,13 @@ final class UiFeatures {
     private static final Map<Object,Badge> badges=Collections.synchronizedMap(new WeakHashMap<Object,Badge>());
     private static final Map<TextView,CharSequence> titles=Collections.synchronizedMap(new WeakHashMap<TextView,CharSequence>());
     private static final ThreadLocal<Boolean> restoring=new ThreadLocal<>();
-    private static final String MY="com.tencent.qqmusic.modular.module.musichall.views.viewholders.v21.MyMusicUserInfoViewHolder21st";
+    /** Holder families are versioned (v13, v21, ...); the package prefix is what is stable. */
+    private static final String HOLDER_PREFIX="com.tencent.qqmusic.modular.module.musichall.views.viewholders.";
+    private static String MY;
     private static final String USER_INFO="com.tencent.qqmusic.fragment.mymusic.userinfo.";
     private static final String USER_ENTRANCES=USER_INFO+"p0";
     private static final String LOGIN_ENTRANCES=USER_INFO+"d0";
-    private static final String LOGIN_HOLDER="com.tencent.qqmusic.modular.module.musichall.views.viewholders.v13.MyMusicLoginInfoViewHolder21st";
+    private static String LOGIN_HOLDER;
     private static final String TOP="com.tencent.qqmusic.ui.desktopheader.BaseDesktopHeaderNew";
     private static final String PLAYER="com.tencent.qqmusic.business.playernew.view.v4";
     private static final class Hidden {String feature;int original;Hidden(String f,int v){feature=f;original=v;}}
@@ -31,6 +33,13 @@ final class UiFeatures {
     interface Work {Object run(XposedInterface.Chain c)throws Throwable;}
     static void install(Entry m,ClassLoader cl){
         module=m;loader=cl;
+        // Resolved once the loader exists; the field initialisers run before it is set.
+        // Each role names its own holder: bindVipEntrance exists only on the user-info holder,
+        // so keying on it keeps the login holder from being mistaken for it.
+        MY=holderByMethod("bindCoinEntrance","MyMusicUserInfoViewHolder21st",
+                "com.tencent.qqmusic.modular.module.musichall.views.viewholders.v21.MyMusicUserInfoViewHolder21st");
+        LOGIN_HOLDER=holderByMethod("bindVipEntrance","MyMusicLoginInfoViewHolder21st",
+                "com.tencent.qqmusic.modular.module.musichall.views.viewholders.v13.MyMusicLoginInfoViewHolder21st");
         register(VISIBILITY_LISTENER,View.class,"setVisibility",void.class,c->{
             Hidden h=hidden.get((View)c.getThisObject());
             if(h!=null&&!Boolean.TRUE.equals(restoring.get())){
@@ -215,9 +224,54 @@ final class UiFeatures {
         catch(Throwable t){module.expected(f);module.warning(f,owner+"#"+name,t);return false;}
     }
     private static boolean register(String f,Class<?> owner,String name,Class<?> ret,Work body,Class<?>...args){
-        module.expected(f);try{Method method=owner.getDeclaredMethod(name,args);if(method.getReturnType()!=ret)throw new NoSuchMethodException("return mismatch");
-            module.hook(method).setId("umusic-ui-"+owner.getName()+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);module.installed(f);try{module.deoptimize(method);}catch(Throwable ignored){}return true;
+        module.expected(f);
+        Method method=null;
+        try{method=owner.getDeclaredMethod(name,args);if(method.getReturnType()!=ret)method=null;}
+        catch(Throwable ignored){}
+        // The host reorders method signatures as well as renaming classes, so an exact miss
+        // falls back to a same-named method. Only a unique match is accepted: two methods
+        // sharing a name usually carry different meanings, and picking one would silently
+        // hook the wrong thing.
+        if(method==null)method=uniqueOverload(owner,name,ret,args);
+        if(method==null){module.warning(f,owner.getName()+"#"+name,new NoSuchMethodException("no matching overload"));return false;}
+        try{
+            if(method.getReturnType()!=ret)throw new NoSuchMethodException("return mismatch");
+            module.hook(method).setId("umusic-ui-"+owner.getName()+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);
+            module.installed(f);
+            if(BuildConfig.DEBUG)android.util.Log.i("UMusic","hook "+f+" "+owner.getSimpleName()+"#"+signature(method));
+            try{module.deoptimize(method);}catch(Throwable ignored){}
+            return true;
         }catch(Throwable t){module.warning(f,owner.getName()+"#"+name,t);return false;}
+    }
+
+    /**
+     * The single method with this name whose return type matches, when the declared parameter
+     * list no longer does. Returns null unless exactly one candidate has the same arity, so an
+     * ambiguous name never resolves to a guess.
+     */
+    static Method findUnique(Class<?> owner,String name,Class<?> ret){return uniqueOverload(owner,name,ret,new Class<?>[0]);}
+
+    private static Method uniqueOverload(Class<?> owner,String name,Class<?> ret,Class<?>...args){
+        Method match=null;
+        for(Method candidate:owner.getDeclaredMethods()){
+            if(!candidate.getName().equals(name))continue;
+            if(candidate.getReturnType()!=ret)continue;
+            if(match!=null)return null;             // ambiguous: refuse to pick
+            match=candidate;
+        }
+        if(match!=null&&args.length>0&&match.getParameterCount()!=args.length)return null;   // arity drift, not a rename
+        return match;
+    }
+
+    /** A readable signature for diagnostics, e.g. {@code i1(boolean)}. */
+    private static String signature(Method method){
+        StringBuilder sb=new StringBuilder(method.getName()).append('(');
+        Class<?>[] types=method.getParameterTypes();
+        for(int i=0;i<types.length;i++){
+            if(i>0)sb.append(',');
+            sb.append(types[i].getSimpleName());
+        }
+        return sb.append(')').toString();
     }
     static boolean hasMethod(String owner,String name,Class<?> result,String...args){
         try{
@@ -226,6 +280,36 @@ final class UiFeatures {
             return type(owner).getDeclaredMethod(name,types).getReturnType()==result;
         }catch(ReflectiveOperationException|LinkageError unavailable){return false;}
     }
+    /**
+     * Resolves the holder class for a role by the method it declares.
+     *
+     * <p>Holders live under {@code viewholders.v13}, {@code .v21} and so on, so the package
+     * name carries the layout revision rather than the role. Method names such as
+     * {@code bindCoinEntrance} do describe the role and survive renaming, so the class is
+     * located by scanning a bounded set of version packages for a class that declares one.
+     * When nothing matches, the historical name is kept so older builds still work.
+     */
+    private static String holderByMethod(String method,String simpleName,String legacy){
+        ClassLoader cl=loader;
+        if(cl!=null){
+            for(String version:new String[]{"v21","v13","v22","v20","v23","v12","v24","v25"}){
+                String prefix=HOLDER_PREFIX+version+".";
+                try{
+                    Class<?> type=Class.forName(prefix+simpleName,false,cl);
+                    if(declares(type,method))return prefix+simpleName;
+                }catch(Throwable ignored){}
+            }
+        }
+        return legacy;
+    }
+
+    private static boolean declares(Class<?> type,String method){
+        try{
+            for(Method m:type.getDeclaredMethods())if(m.getName().equals(method))return true;
+        }catch(Throwable ignored){}
+        return false;
+    }
+
     private static Class<?> type(String name)throws ClassNotFoundException{if(name.equals("boolean"))return boolean.class;if(name.equals("int"))return int.class;return Class.forName(name,false,loader);}
     static void hide(Object obj,String feature){
         if(!(obj instanceof View))return;View v=(View)obj;Hidden h=hidden.get(v);if(h==null){h=new Hidden(feature,v.getVisibility());hidden.put(v,h);}else if(!module.enabled(feature))h.original=v.getVisibility();

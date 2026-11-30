@@ -192,6 +192,34 @@ public class HostDbTest {
  }
 }
 ''')
+source('io.github.tancan1998.umusic.OverloadTest', '''package io.github.tancan1998.umusic;
+import java.lang.reflect.Method;
+public class OverloadTest {
+ static void check(boolean ok,String m){if(!ok)throw new AssertionError(m);}
+ // Mirrors UiFeatures.findUnique: adopt a same-named method only when it is unambiguous.
+ static Method find(Class<?> owner,String name,Class<?> ret){
+  Method match=null;
+  for(Method c:owner.getDeclaredMethods()){
+   if(!c.getName().equals(name))continue;
+   if(c.getReturnType()!=ret)continue;
+   if(match!=null)return null;
+   match=c;
+  }
+  return match;
+ }
+ public static void main(String[] a)throws Exception{
+  check(find(One.class,"run",void.class)!=null,"single same-named method is adopted");
+  check(find(Two.class,"run",void.class)==null,"two overloads are ambiguous");
+  check(find(None.class,"run",void.class)==null,"missing method stays unresolved");
+  check(find(WrongReturn.class,"run",void.class)==null,"return type must match");
+  System.out.println("PASS: unique overload adopted, ambiguous rejected, missing rejected, wrong return rejected");
+ }
+ public static class One{public void run(int x){}}
+ public static class Two{public void run(int x){}public void run(String s){}}
+ public static class None{public void other(int x){}}
+ public static class WrongReturn{public int run(int x){return 0;}}
+}
+''')
 with tempfile.TemporaryDirectory(prefix='umusic-native-contract-') as directory:
     work=pathlib.Path(directory)
     for name,text in files.items():
@@ -209,3 +237,4 @@ with tempfile.TemporaryDirectory(prefix='umusic-native-contract-') as directory:
     r.check_returncode()
     subprocess.run(['java','-cp',str(output)+':'+str(ANDROID_JAR),'io.github.tancan1998.umusic.NativeSettingsContractTest'],check=True)
     subprocess.run(['java','-cp',str(output)+':'+str(ANDROID_JAR),'io.github.tancan1998.umusic.HostDbTest'],check=True)
+    subprocess.run(['java','-cp',str(output)+':'+str(ANDROID_JAR),'io.github.tancan1998.umusic.OverloadTest'],check=True)

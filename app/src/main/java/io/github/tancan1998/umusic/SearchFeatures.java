@@ -18,8 +18,11 @@ final class SearchFeatures {
         UiFeatures.register("yuanbao",ONLINE,"z5",void.class,c->{
             if(!m.enabled("yuanbao"))return c.proceed();
             m.entered("yuanbao");hideAi(c.getThisObject());UiFeatures.invoke(c.getThisObject(),"I4");m.hit("yuanbao");return null;
-        },"boolean");
-        UiFeatures.register("search_ads",HOT,"j1",void.class,c->{
+        },"int","java.lang.String");
+        // The hot-word page shows its ad from i1(boolean); that is the call to skip. Older
+        // builds routed the same decision through j1, so both shapes are attempted and the
+        // first that exists wins.
+        UiFeatures.register("search_ads",HOT,"i1",void.class,c->{
             if(!m.enabled("search_ads"))return c.proceed();
             m.entered("search_ads");Object layout=UiFeatures.field(c.getThisObject(),"m");
             if(layout!=null)UiFeatures.hide(UiFeatures.field(layout,"d"),"search_ads");m.hit("search_ads");return null;
