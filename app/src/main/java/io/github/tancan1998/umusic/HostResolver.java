@@ -25,6 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class HostResolver {
     private static final String TAG="UMusic";
+    /** How long the published record gets before a local scan is allowed to start. */
+    static final long REMOTE_HEAD_START_MS=3000L;
+
     /**
      * Measurement aid: holds the scan back briefly so the network path can finish first and
      * its latency becomes observable. Off by default and never counted as adaptation time —
@@ -53,6 +56,10 @@ final class HostResolver {
     private volatile String peekTrace="";
     private volatile String lastSource="";
     private volatile long lastScanMs=-1,lastRemoteMs=-1;
+    /** What the first resolution attempt produced, preserved against later peek() hits. */
+    volatile String firstOutcome="";
+    /** Called on the main thread once a record has been resolved and stored. */
+    volatile Runnable onResolved;
 
     HostResolver(Context context,HostDb db,int versionCode,String versionName,
                  HostValidator validator,HostScanner scanner){
@@ -96,10 +103,13 @@ final class HostResolver {
         long start=System.nanoTime();
         HostDb.Record stored=db.find(versionCode);
         if(stored==null)stored=db.findByName(versionName);   // generated records key on the name
-        if(!recorded)peekTrace="find="+(stored==null?"null":"hit")+" idx="+db.index().size();
+        if(!recorded)peekTrace="find="+(stored==null?"null":"hit")+" src="+(stored==null?"-":stored.source)+" idx="+db.index().size();
         if(stored!=null&&validate(stored)){
             current=stored;
-            if(!recorded){
+            // A runtime-only record keeps the hooks running but is not an adaptation: the
+            // elapsed time and source below must describe the record that actually resolved
+            // the build, not the fallback that was already on disk.
+            if(!recorded&&HostDb.rank(stored.source)>0){
                 recorded=true;
                 lastElapsedMs=Math.max(0,(System.nanoTime()-start)/1_000_000L);
                 lastSource="stored";
@@ -107,6 +117,20 @@ final class HostResolver {
             }
         }
         return current;
+    }
+
+    /**
+     * True when the stored record is good enough to stop looking.
+     *
+     * <p>Only the published or bundled record ends the search. A record assembled from this
+     * launch's own hook registrations is a fallback — it holds exactly the targets the code
+     * already knew — so it is kept for the hooks that need it, while a background attempt to
+     * upgrade it is still allowed to run.
+     */
+    private boolean settled(){
+        HostDb.Record stored=current!=null?current:db.find(versionCode);
+        if(stored==null)stored=db.findByName(versionName);
+        return stored!=null&&HostDb.rank(stored.source)>=HostDb.rank("remote");
     }
 
     /**
@@ -118,7 +142,9 @@ final class HostResolver {
      */
     void ensure(boolean allowScan){
         HostDb.Record stored=peek();
-        if(stored!=null){state="stored:"+stored.versionCode;return;}
+        // A record that only carries this launch's own hook targets must not stop the
+        // search: the published database knows roles a scan cannot infer, so it still runs.
+        if(stored!=null&&settled()){state="stored:"+stored.versionCode;return;}
         if(!resolving.compareAndSet(false,true)){state="busy";return;}
         state="started";
         long started=System.currentTimeMillis();
@@ -140,10 +166,20 @@ final class HostResolver {
         try{
             long remoteFlag[]=new long[]{0};
             java.util.concurrent.Future<HostDb.Record> remote=pool.submit(
-                    ()->new HostDbRemote(pool).fetch(versionCode,remoteFlag));
-            HostDb.Record scanned=scanner.scan(versionCode,versionName,false,timeoutMs);
+                    ()->new HostDbRemote(pool).fetch(versionCode,versionName,remoteFlag));
+            // The published record wins when it arrives: it carries roles a local scan
+            // cannot infer. Only a mirror that stays silent long enough for the scan to
+            // finish falls through to the scan result.
             HostDb.Record chosen=null;
-            if(scanned!=null&&validate(scanned))chosen=scanned;
+            try{
+                HostDb.Record fetched=remote.get(REMOTE_HEAD_START_MS,java.util.concurrent.TimeUnit.MILLISECONDS);
+                if(fetched!=null&&validate(fetched))chosen=fetched;
+            }catch(Throwable ignored){
+                // mirror slow: scan below
+            }
+            if(firstOutcome.isEmpty())firstOutcome="require-remote="+(HostDbRemote.lastError.isEmpty()?"ok":HostDbRemote.lastError);
+            HostDb.Record scanned=chosen!=null?null:scanner.scan(versionCode,versionName,false,timeoutMs);
+            if(chosen==null&&scanned!=null&&validate(scanned))chosen=scanned;
             if(chosen==null){
                 try{
                     HostDb.Record fetched=remote.get(Math.max(1,timeoutMs),java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -167,25 +203,39 @@ final class HostResolver {
             HostDb.Record fromRemote=null;
             if(!allowScan){
                 // Cold start: only the published database, never a scan.
-                fromRemote=new HostDbRemote(pool).fetch(versionCode,null);
+                fromRemote=new HostDbRemote(pool).fetch(versionCode,versionName,null);
                 state="remote:"+(fromRemote==null?"null":"ok");
                 if(fromRemote!=null&&validate(fromRemote))adopt(fromRemote,started);
                 return;
             }
             long remoteFlag[]=new long[]{0};
             java.util.concurrent.Future<HostDb.Record> remote=pool.submit(
-                    ()->new HostDbRemote(pool).fetch(versionCode,remoteFlag));
+                    ()->new HostDbRemote(pool).fetch(versionCode,versionName,remoteFlag));
             // Measurement only, and accounted for separately so the reported duration stays
             // truthful.
             long heldBack=0;
+            HostDb.Record chosenEarly=null;
             if(BuildConfig.DEBUG&&MEASURE_SCAN_DELAY_MS>0){
                 long before=System.currentTimeMillis();
                 try{Thread.sleep(MEASURE_SCAN_DELAY_MS);}catch(InterruptedException ignored){}
                 heldBack=System.currentTimeMillis()-before;
             }
+            // The published database is tried first: it is written by the project's own
+            // analysis and carries roles a local scan cannot infer, so losing the race to a
+            // scan produces a record that is missing entries and cannot be upgraded later.
+            // The window is short enough that a slow mirror still falls through to a scan.
+            HostDb.Record early=null;
+            try{
+                early=remote.get(REMOTE_HEAD_START_MS,java.util.concurrent.TimeUnit.MILLISECONDS);
+            }catch(Throwable ignored){
+                // mirror slow or unreachable: the scan takes over below
+            }
+            if(early!=null&&validate(early)){
+                chosenEarly=early;
+            }
             long scanStart=System.currentTimeMillis();
-            HostDb.Record scanned=scanner.scan(versionCode,versionName,false,0);
-            lastScanMs=System.currentTimeMillis()-scanStart;
+            HostDb.Record scanned=chosenEarly!=null?null:scanner.scan(versionCode,versionName,false,0);
+            lastScanMs=chosenEarly!=null?-1:System.currentTimeMillis()-scanStart;
             // Measurement only: waits briefly for the mirror so its latency can be read even
             // when the scan wins. The wait is excluded from the reported duration below.
             if(BuildConfig.DEBUG&&MEASURE_SCAN_DELAY_MS>0&&remoteFlag[0]==0){
@@ -193,9 +243,12 @@ final class HostResolver {
                 try{remote.get(MEASURE_SCAN_DELAY_MS,java.util.concurrent.TimeUnit.MILLISECONDS);}catch(Throwable ignored){}
                 heldBack+=System.currentTimeMillis()-waitStart;
             }
+            // Diagnostics: let the mirrors finish so their failure reasons are available,
+            // even when the scan already produced a record.
+            try{remote.get(REMOTE_HEAD_START_MS*2,java.util.concurrent.TimeUnit.MILLISECONDS);}catch(Throwable ignored){}
             if(remoteFlag[0]>0)lastRemoteMs=remoteFlag[0];
-            HostDb.Record chosen=null;
-            if(scanned!=null&&validate(scanned))chosen=scanned;
+            HostDb.Record chosen=chosenEarly;
+            if(chosen==null&&scanned!=null&&validate(scanned))chosen=scanned;
             if(chosen==null){
                 try{
                     HostDb.Record fetched=remote.get();
@@ -204,14 +257,34 @@ final class HostResolver {
             }else{
                 remote.cancel(true);
             }
+            if(firstOutcome.isEmpty()){
+                String resolved=chosen==null?"none@":("remote".equals(chosen.source)?"remote@":"scan@");
+                firstOutcome=resolved+lastRemoteMs+"ms "+(HostDbRemote.lastError.isEmpty()?"":("err="+HostDbRemote.lastError));
+            }
             state="chosen:"+(chosen==null?"null":chosen.source);
             if(chosen!=null)adopt(chosen,started+heldBack);
+            else keepFallback();
         }catch(Throwable t){
-            state="error:"+t.getClass().getSimpleName();
+            state="error:"+t.getClass().getSimpleName()+":"+String.valueOf(t.getMessage());
+            if(firstOutcome.isEmpty())firstOutcome="threw="+t.getClass().getSimpleName();
             if(BuildConfig.DEBUG)Log.w(TAG,"resolve failed",t);
         }finally{
+            if(firstOutcome.isEmpty())firstOutcome="completed-without-note";
             resolving.set(false);
         }
+    }
+
+    /**
+     * Keeps the stored record usable when no resolution succeeded.
+     *
+     * <p>Without this the hooks that were registered before the store existed would have no
+     * record to read: {@link #peek()} deliberately ignores a runtime-only record, and the
+     * splash gate and settings entry both read through it.
+     */
+    private void keepFallback(){
+        HostDb.Record stored=db.find(versionCode);
+        if(stored==null)stored=db.findByName(versionName);
+        if(stored!=null&&validate(stored))current=stored;
     }
 
     private void adopt(HostDb.Record record,long started){
@@ -227,6 +300,8 @@ final class HostResolver {
         long elapsed=System.currentTimeMillis()-started;
         if(BuildConfig.DEBUG)Log.i(TAG,"adapted "+versionCode+" in "+elapsed+"ms from "+record.source);
         announceDone(record,elapsed);
+        Runnable notify=onResolved;
+        if(notify!=null)main.post(notify);
     }
 
     private boolean validate(HostDb.Record record){

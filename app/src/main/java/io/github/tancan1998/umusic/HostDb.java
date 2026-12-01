@@ -31,6 +31,7 @@ final class HostDb {
     private final SharedPreferences prefs;
 
     private final Context context;
+    volatile String putTrace="";
 
     /** The host's version string, or null when the package manager cannot be reached. */
     private String versionName(){
@@ -251,6 +252,7 @@ final class HostDb {
         }
         JSONObject json=record.toJson();
         if(json==null)return;
+        putTrace=putTrace+"; "+record.versionCode+"/"+record.versionName+"/"+record.source;
         android.content.SharedPreferences.Editor edit=prefs.edit();
         if(byName){
             edit.putString(PREFIX_NAME+record.versionName,json.toString());
@@ -265,7 +267,25 @@ final class HostDb {
         if(!byName)addToIndex(record.versionCode);
     }
 
+    /**
+     * How much a record is worth, highest first.
+     *
+     * <p>{@code bundled} ships inside the APK and {@code remote} is written by the project's
+     * own analysis, so both carry roles a runtime scan cannot infer. {@code scan} is a real
+     * discovery pass and beats {@code runtime}, which only collects whatever the feature
+     * hooks happened to register on this launch — that record is a fallback, never evidence
+     * that the build was properly resolved.
+     */
+    static int rank(String source){
+        if("bundled".equals(source))return 3;
+        if("remote".equals(source))return 2;
+        if("scan".equals(source))return 1;
+        return 0;
+    }
+
     private boolean shouldReplace(Record existing,Record incoming){
+        int was=rank(existing.source),now=rank(incoming.source);
+        if(now!=was)return now>was;
         if(incoming.verified&&!existing.verified)return true;
         if(!incoming.verified&&existing.verified)return false;
         return incoming.createdAt>=existing.createdAt;

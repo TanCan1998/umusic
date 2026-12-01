@@ -25,15 +25,27 @@ final class HostDbRemote {
      * APK also carries the records it knows about. jsDelivr fronts it with a CDN and
      * raw.githubusercontent serves the file directly; both are requested at once.
      */
+    // Records are named by the store's version string, so the path uses that; the numeric
+    // form stays as a fallback for records written before the naming was unified.
     private static final String[] MIRRORS={
-        "https://cdn.jsdelivr.net/gh/TanCan1998/umusic@main/hostdb/%d.json",
-        "https://raw.githubusercontent.com/TanCan1998/umusic/main/hostdb/%d.json"
+        "https://cdn.jsdelivr.net/gh/TanCan1998/umusic@main/hostdb/%s.json",
+        "https://raw.githubusercontent.com/TanCan1998/umusic/main/hostdb/%s.json"
     };
     private static final int CONNECT_TIMEOUT_MS=3000;
     private static final int READ_TIMEOUT_MS=3000;
 
     /** Debug-only: last failure across mirrors, exposed through the resolver. */
     static volatile String lastError="";
+
+    /** Records why a mirror failed; kept regardless of build type so the cause is visible. */
+    static void note(String detail){
+        // A mirror that loses the race is cancelled on purpose, so its interrupt says
+        // nothing about reachability and would only mislead whoever reads the status.
+        if(detail.contains("InterruptedIOException"))return;
+        String previous=lastError;
+        lastError=previous.isEmpty()?detail:previous+" | "+detail;
+        if(lastError.length()>400)lastError=lastError.substring(lastError.length()-400);
+    }
 
     private final java.util.concurrent.ExecutorService pool;
 
@@ -62,20 +74,24 @@ final class HostDbRemote {
      * device with no network. Timing is recorded when {@link BuildConfig#DEBUG} is set so the
      * real-world numbers can replace the placeholders above.
      */
-    HostDb.Record fetch(int versionCode,long[] timingOut){
+    HostDb.Record fetch(int versionCode,String versionName,long[] timingOut){
         List<Future<HostDb.Record>> futures=new ArrayList<>();
+        String key=versionName!=null&&!versionName.isEmpty()?versionName:String.valueOf(versionCode);
         for(String mirror:MIRRORS){
-            final String url=String.format(java.util.Locale.US,mirror,versionCode);
+            final String url=String.format(java.util.Locale.US,mirror,key);
             futures.add(pool.submit(new Callable<HostDb.Record>(){
                 @Override public HostDb.Record call(){
                     long start=System.currentTimeMillis();
                     try{
                         HostDb.Record record=download(url);
-                        if(record==null&&BuildConfig.DEBUG&&lastError.isEmpty())lastError="null-response";
-                        if(BuildConfig.DEBUG&&timingOut!=null&&timingOut[0]==0)
+                        if(record==null)note("null:"+url);
+                        else if(timingOut!=null&&timingOut[0]==0)
                             timingOut[0]=System.currentTimeMillis()-start;
                         return record;
-                    }catch(Throwable t){if(BuildConfig.DEBUG)lastError=t.getClass().getSimpleName()+":"+t.getMessage();return null;}
+                    }catch(Throwable t){
+                        note(t.getClass().getSimpleName()+":"+String.valueOf(t.getMessage())+" @"+url);
+                        return null;
+                    }
                 }
             }));
         }
@@ -109,14 +125,20 @@ final class HostDbRemote {
             connection=(HttpURLConnection)new URL(url).openConnection();
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
-            connection.setRequestProperty("User-Agent","umusic");
+            // A bare custom agent is rejected by some CDNs; a browser-shaped one is not.
+            connection.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
             connection.setInstanceFollowRedirects(true);
             int status=connection.getResponseCode();
-            if(status!=200)return null;
+            if(status!=200){
+                note("http"+status+"@"+url.replaceAll("^https?://([^/]+).*","$1"));
+                return null;
+            }
             String body=read(connection.getInputStream());
             HostDb.Record record=HostDb.Record.fromJson(new JSONObject(body));
             if(record==null)return null;
-            if(!record.source.isEmpty()&&"scan".equals(record.source))record.source="remote";
+            // Whatever the file claims, what arrived here came over the network: the stored
+            // rank decides precedence, and a downloaded record must not pose as bundled.
+            record.source="remote";
             return record;
         }finally{
             if(connection!=null)connection.disconnect();

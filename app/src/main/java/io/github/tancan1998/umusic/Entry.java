@@ -154,7 +154,7 @@ public final class Entry extends XposedModule {
         // Hooks record into this record as they register; it starts from whatever the store
         // already knows so earlier resolutions are reused rather than rediscovered.
         HostDb.Record known=db.find(code);
-        if(known==null){known=new HostDb.Record();known.versionCode=code;known.versionName=name;known.source="scan";}
+        if(known==null){known=new HostDb.Record();known.versionCode=code;known.versionName=name;known.source="runtime";}
         hostRecord=known;
         replayPendingHooks();
         Class<?> base=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.BaseSettingPackage",false,loader);
@@ -225,6 +225,11 @@ public final class Entry extends XposedModule {
                 resolverReady.set(false);   // not ready yet: retry on the next resume
                 return;
             }
+            // A cold start usually has no usable record yet, so the splash gate could not be
+            // installed: its role only exists in the published database. Install it once the
+            // record that carries it has arrived. The settings integration is not repeated —
+            // it already ran from the runtime record and re-running it would hook twice.
+            resolver.onResolved=()->installSplash(loader);
             resolver.ensure(true);
             if(settingsInstalled.compareAndSet(false,true)){
                 HostSettings.install(this,loader,resolver.peek(),validator);
@@ -377,7 +382,13 @@ public final class Entry extends XposedModule {
         dirtyHooks=true;
     }
 
-    /** Writes the learned targets back once, after all hooks are registered. */
+    /**
+     * Writes the learned targets back once, after all hooks are registered.
+     *
+     * <p>These targets only say what this launch's own code already knew; they are stored as
+     * {@code runtime} so they can never pass for a resolution. A record of that rank is used
+     * for the hooks that need a target but never stops the search for the published one.
+     */
     synchronized void flushHooks(){
         if(!dirtyHooks||hostRecord==null||hostDb==null)return;
         dirtyHooks=false;
@@ -434,21 +445,26 @@ public final class Entry extends XposedModule {
      * gate is left alone, the user is told once that adaptation is happening in the
      * background, and the next launch picks up the result.
      */
+    private final java.util.concurrent.atomic.AtomicBoolean splashInstalled=new java.util.concurrent.atomic.AtomicBoolean();
     private void installSplash(ClassLoader cl){
-        expected("splash");
-        if(resolver==null){warning("splash","resolver",new IllegalStateException("no resolver"));return;}
+        // One gate hook per process. The retry after the record arrives is the normal way in
+        // on a cold start, so the counters are only touched once the gate is really hooked.
+        if(!splashInstalled.compareAndSet(false,true))return;
+        if(resolver==null){warning("splash","resolver",new IllegalStateException("no resolver"));splashInstalled.set(false);return;}
         HostDb.Record record=resolver.peek();
         if(record==null){
-            resolver.ensure(false);    // network only, never a scan
+            splashInstalled.set(false);   // retried once the record arrives
+            resolver.ensure(false);       // network only, never a scan
             return;
         }
         Class<?> gate=validator.resolve("splash.gate",record.owner("splash.gate"));
-        if(gate==null)return;
+        if(gate==null){splashInstalled.set(false);return;}
         // The stored record names the method; the shape fallback keeps working for hosts
         // recorded before that field existed.
         Method decision=validator.method(gate,record.methodOf("splash.gate"));
         if(decision==null)decision=singleIntMethod(gate);
-        if(decision==null)return;
+        if(decision==null){splashInstalled.set(false);return;}
+        expected("splash");
         try{
             hook(decision).setId("umusic-splash").setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(new XposedInterface.Hooker(){
@@ -459,7 +475,7 @@ public final class Entry extends XposedModule {
                         }
                     });
             state("splash").installed++;
-        }catch(Throwable t){warning("splash","hook",t);}
+        }catch(Throwable t){splashInstalled.set(false);warning("splash","hook",t);}
     }
 
     /** The one no-argument instance method returning int, or null when that is ambiguous. */
@@ -499,11 +515,13 @@ public final class Entry extends XposedModule {
     void settingChanged(){main.post(()->{UiFeatures.refresh();DailySign.maybe(context);});flush(true);}
     private synchronized String report(){
         JSONObject root=new JSONObject();try{
-            root.put("module","U音 1.3");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
+            root.put("module","U音 1.8");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
             root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);root.put("hostResolve",resolver==null?("none/"+resolveFailure):resolver.state());
             root.put("hostAdaptMs",resolver==null?-1:resolver.lastElapsedMs());root.put("hostAdaptFrom",resolver==null?"":resolver.lastSource());
             root.put("hostPeek",resolver==null?"":resolver.peekTrace());root.put("hostRemoteErr",resolver==null?"":resolver.remoteError());root.put("hostScanMs",resolver==null?-1:resolver.lastScanMs());root.put("hostRemoteMs",resolver==null?-1:resolver.lastRemoteMs());
+            root.put("hostRemoteNote",resolver==null?"":resolver.firstOutcome);
+            root.put("hostPut",hostDb==null?"":hostDb.putTrace);
             for(Map.Entry<String,Stat> e:stats.entrySet()){
                 Stat s=e.getValue();JSONObject j=new JSONObject();j.put("expected",s.expected);j.put("installed",s.installed);j.put("status",s.installed==0?"unavailable":s.installed==s.expected?"installed":"partial");j.put("entered",s.entered);j.put("hits",s.hits);j.put("enabled",enabled(e.getKey()));j.put("error",s.error);root.put(e.getKey(),j);
             }
