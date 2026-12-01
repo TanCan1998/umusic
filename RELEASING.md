@@ -31,4 +31,4 @@ PR 构建没有发布密钥时生成一次性测试证书；标签正式发布�
 
 官方登记 [#2463](https://github.com/Xposed-Modules-Repo/submission/issues/2463) 已获 XposedBot 批准。官方仓库：https://github.com/Xposed-Modules-Repo/io.github.tancan1998.umusic 。中文简介、README、SUMMARY、GPL 原文与首个 APK Release 已发布；官方 APK 与对应源码 Release 的 SHA-256 一致。网页目录/客户端索引可能有延迟，不能仅凭仓库已发布推定索引已经刷新。旧包名个人模块仓库已按维护者要求删除。
 
-日常 CI 仍自动发布到维护者个人模块分发仓库；当前 fine-grained Token 无官方组织的写权限，官方仓库本次通过已登录网页初始化与发布，后续官方同步需组织可用凭据或继续网页操作。
+CI 现在一次发布到官方收录仓库与个人模块分发仓库，两处 APK 与源码仓库字节一致，README 与 SUMMARY 由源码 README 统一渲染后推送，不再需要手动维护。写入组织仓库要求 `MODULE_REPO_TOKEN` 具备 `contents:write`：细粒度令牌在该组织需管理员审批，因此改用 classic 令牌的 `repo` scope。
