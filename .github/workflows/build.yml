@@ -25,6 +25,8 @@ jobs:
         run: python3 -m pip install -r requirements-build.txt
       - name: Run local contract regressions
         run: for test in tools/test_*.py; do python3 "$test"; done
+      - name: Render distribution documentation
+        run: python3 tools/render_module_readme.py
       - name: Build and verify APK
         env:
           RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}

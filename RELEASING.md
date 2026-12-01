@@ -1,9 +1,19 @@
 # 构建与发布
 
-1. 更新 release.json 与 RELEASE_NOTES.md，运行契约回归。
-2. 确认 README 的宿主版本与验证边界准确，不提交私钥、抓包、设备截图或个人数据。
-3. GitHub Secrets：RELEASE_KEYSTORE（Base64 JKS）、SIGNING_PASSWORD、MODULE_REPO_TOKEN（仅需对个人模块分发仓库的 contents:write）。工作流不把秘密写入 Git。
-4. push main 触发构建；push v0.8 类标签触发发布，源码与个人模块仓库使用同一 APK 字节及 SHA256SUMS。
+1. 更新 `release.json` 与 `RELEASE_NOTES.md`，运行契约回归。
+2. 确认 README 的宿主版本与验证边界准确，不提交私钥、抓包、设备截图或个人数据。**分发仓库的 README 与 SUMMARY 不需要手动维护**：`tools/render_module_readme.py` 从本仓库 README 渲染，发布时自动推送。
+3. GitHub Secrets：`RELEASE_KEYSTORE`（Base64 JKS）、`SIGNING_PASSWORD`、`MODULE_REPO_TOKEN`（需对组织仓库与个人分发仓库均有 `contents:write`；细粒度令牌在要求审批的组织上会失败，用 classic 令牌的 `repo` scope）。
+4. push main 触发构建；push `v0.8` 类标签触发发布，三处使用同一 APK 字节及 SHA256SUMS。
+
+## 三个仓库的分工
+
+| 仓库 | 内容 | 作用 |
+| --- | --- | --- |
+| `TanCan1998/umusic` | 源码、构建脚本、`hostdb/`、CI | 唯一开发入口，源码与构建说明在此 |
+| `Xposed-Modules-Repo/io.github.tancan1998.umusic` | LICENSE / README / SUMMARY / Release | 官方收录仓，LSPosed 与 Vector 的模块列表从这里读取 |
+| `TanCan1998/io.github.tancan1998.umusic` | 同上 | 个人镜像，官方收录失效时仍可分发 |
+
+标签命名不同：源码仓用 `v1.8`，两个分发仓用 `19-1.8`（`versionCode-versionName`），跟随 Xposed-Modules-Repo 的惯例。发布由 `tools/publish_release.py` 一次完成：源码仓建 Release，两个分发仓建同字节 Release 并同步文档。
 
 主仓库：https://github.com/TanCan1998/umusic
 个人模块分发：https://github.com/TanCan1998/io.github.tancan1998.umusic

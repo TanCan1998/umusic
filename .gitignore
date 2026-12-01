@@ -24,3 +24,5 @@ docs/
 .learnings/
 uxian-handoff.md
 test.sh
+tools/module-README.md
+tools/module-SUMMARY.txt
