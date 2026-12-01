@@ -212,12 +212,41 @@ public class OverloadTest {
   check(find(Two.class,"run",void.class)==null,"two overloads are ambiguous");
   check(find(None.class,"run",void.class)==null,"missing method stays unresolved");
   check(find(WrongReturn.class,"run",void.class)==null,"return type must match");
+  check(stable(String.class)&&stable(int.class)&&stable(java.util.List.class),"platform types are stable");
+  check(stable(Obf.class),"a three-letter class name is treated as a word");
+  check(shape(ShapeOk.class,void.class,new Class<?>[]{int.class,String.class}).flag==1,"shape match when types are stable");
+  check(shape(ShapeObf.class,void.class,new Class<?>[]{Obf.class}).flag==1,"three-letter parameter still matches");
   System.out.println("PASS: unique overload adopted, ambiguous rejected, missing rejected, wrong return rejected");
  }
  public static class One{public void run(int x){}}
  public static class Two{public void run(int x){}public void run(String s){}}
  public static class None{public void other(int x){}}
  public static class WrongReturn{public int run(int x){return 0;}}
+ public static class Obf{}
+ public static class ShapeOk{public void renamed(int a,String b){int[] hit={1};}}
+ public static class ShapeObf{public void renamed(Obf a){int[] hit={1};}}
+ static boolean stable(Class<?> t){
+  if(t.isPrimitive()||t.isArray())return true;
+  String n=t.getName();
+  if(n.startsWith("android.")||n.startsWith("java.")||n.startsWith("kotlin."))return true;
+  int d=n.lastIndexOf('.');String s2=d<0?n:n.substring(d+1);
+  int i=s2.indexOf('$');if(i>0)s2=s2.substring(0,i);
+  return s2.length()>2&&(Character.isUpperCase(s2.charAt(0))||s2.matches(".*[A-Z].*"));
+ }
+ static class R{int flag;}
+ static R shape(Class<?> owner,Class<?> ret,Class<?>[] args){
+  R r=new R();
+  if(!(ret.isPrimitive()||stable(ret)))return r;
+  for(java.lang.reflect.Method m:owner.getDeclaredMethods()){
+   if(m.getReturnType()!=ret)continue;
+   Class<?>[] p=m.getParameterTypes();
+   if(p.length!=args.length)continue;
+   boolean ok=true;
+   for(int i=0;i<p.length;i++){if(!p[i].equals(args[i])||!stable(p[i])){ok=false;break;}}
+   if(ok){r.flag++;if(r.flag>1)return r;}
+  }
+  return r;
+ }
 }
 ''')
 with tempfile.TemporaryDirectory(prefix='umusic-native-contract-') as directory:

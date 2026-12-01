@@ -14,13 +14,13 @@ final class SearchFeatures {
         // U4 creates the entry and is what actually shows it: it sets C0 visible and wires
         // its click listener. Skipping it leaves the button unbound and hidden, which is what
         // "close the yuanbao entry" means.
-        UiFeatures.register("yuanbao",ONLINE,"U4",void.class,c->{
+        UiFeatures.registerRecorded("search.yuanbao","yuanbao",ONLINE,"U4",void.class,c->{
             if(!m.enabled("yuanbao"))return c.proceed();
             m.entered("yuanbao");hideAi(c.getThisObject());UiFeatures.invoke(c.getThisObject(),"I4");m.hit("yuanbao");return null;
         });
         // E5 paints the AI assistant logo above the search box; skipping it keeps the PAG
         // animation from ever being started.
-        UiFeatures.register("yuanbao",ONLINE,"E5",void.class,c->{
+        UiFeatures.registerRecorded("search.ai_logo","search_ads",ONLINE,"E5",void.class,c->{
             if(!m.enabled("yuanbao"))return c.proceed();
             m.entered("yuanbao");hideAi(c.getThisObject());m.hit("yuanbao");return null;
         },"boolean");
@@ -31,7 +31,7 @@ final class SearchFeatures {
         // The hot-word page shows its ad from i1(boolean); that is the call to skip. Older
         // builds routed the same decision through j1, so both shapes are attempted and the
         // first that exists wins.
-        UiFeatures.register("search_ads",HOT,"i1",void.class,c->{
+        UiFeatures.registerRecorded("search.hot_ad","search_ads",HOT,"i1",void.class,c->{
             if(!m.enabled("search_ads"))return c.proceed();
             m.entered("search_ads");Object layout=UiFeatures.field(c.getThisObject(),"m");
             if(layout!=null)UiFeatures.hide(UiFeatures.field(layout,"d"),"search_ads");m.hit("search_ads");return null;

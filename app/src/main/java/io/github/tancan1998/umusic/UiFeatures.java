@@ -223,6 +223,35 @@ final class UiFeatures {
         try{Class<?>[] types=new Class<?>[args.length];for(int i=0;i<types.length;i++)types[i]=type(args[i]);return register(f,type(owner),name,ret instanceof Class?(Class<?>)ret:type((String)ret),body,types);}
         catch(Throwable t){module.expected(f);module.warning(f,owner+"#"+name,t);return false;}
     }
+    /**
+     * Registers a hook whose target may have been recorded for this host build.
+     *
+     * <p>The name compiled into the module is the last known one. When hostdb names a
+     * different method on the same class for the installed build, that name is tried first,
+     * so a release that renamed the method still resolves without a module update.
+     */
+    static boolean registerRecorded(String role,String owner,String name,Object ret,Work body,String...args){
+        return registerRecorded(role,role,owner,name,ret,body,args);
+    }
+
+    /**
+     * @param role   hostdb role that carries the recorded mapping
+     * @param f      feature the counters and switches belong to
+     */
+    static boolean registerRecorded(String role,String f,String owner,String name,Object ret,Work body,String...args){
+        String recorded=module.recordedMethod(role,owner);
+        if(recorded!=null&&!recorded.isEmpty()&&!recorded.equals(name)){
+            try{
+                Class<?>[] types=new Class<?>[args.length];
+                for(int i=0;i<types.length;i++)types[i]=type(args[i]);
+                if(register(f,type(owner),recorded,ret instanceof Class?(Class<?>)ret:type((String)ret),body,types))return true;
+            }catch(Throwable ignored){
+                // the record did not fit this build; fall back to the compiled name
+            }
+        }
+        return register(f,owner,name,ret,body,args);
+    }
+
     private static boolean register(String f,Class<?> owner,String name,Class<?> ret,Work body,Class<?>...args){
         module.expected(f);
         String role=Entry.roleKey(f,name,args.length);
@@ -247,15 +276,56 @@ final class UiFeatures {
     static Method findUnique(Class<?> owner,String name,Class<?> ret){return uniqueOverload(owner,name,ret,new Class<?>[0]);}
 
     private static Method uniqueOverload(Class<?> owner,String name,Class<?> ret,Class<?>...args){
-        Method match=null;
+        Method byName=null;
         for(Method candidate:owner.getDeclaredMethods()){
             if(!candidate.getName().equals(name))continue;
             if(candidate.getReturnType()!=ret)continue;
-            if(match!=null)return null;             // ambiguous: refuse to pick
-            match=candidate;
+            if(byName!=null)return null;            // the name itself is overloaded
+            byName=candidate;
         }
-        if(match!=null&&args.length>0&&match.getParameterCount()!=args.length)return null;   // arity drift, not a rename
-        return match;
+        if(byName!=null&&(args.length==0||byName.getParameterCount()==args.length))return byName;
+
+        // The name no longer resolves. Its shape may still pin the method down, but only
+        // when the shape is built from types that keep their names: a signature made of
+        // obfuscated classes renames together with the method and carries the same fragility.
+        if(!stableReturn(ret))return null;
+        Method byShape=null;
+        for(Method candidate:owner.getDeclaredMethods()){
+            if(candidate.getReturnType()!=ret)continue;
+            if(!sameParameters(candidate.getParameterTypes(),args))continue;
+            if(byShape!=null)return null;           // shape is shared, so the name mattered
+            byShape=candidate;
+        }
+        return byShape;
+    }
+
+    private static boolean sameParameters(Class<?>[] actual,Class<?>[] expected){
+        if(actual.length!=expected.length)return false;
+        for(int i=0;i<actual.length;i++){
+            if(!actual[i].equals(expected[i]))return false;
+            if(!stableType(actual[i]))return false;
+        }
+        return true;
+    }
+
+    private static boolean stableReturn(Class<?> ret){
+        return ret.isPrimitive()||ret==Void.class||stableType(ret);
+    }
+
+    /**
+     * True when a type keeps its name across host releases: primitives and arrays, the
+     * platform and language libraries, and host classes whose own names are words rather
+     * than letters.
+     */
+    static boolean stableType(Class<?> type){
+        if(type.isPrimitive()||type.isArray())return true;
+        String name=type.getName();
+        if(name.startsWith("android.")||name.startsWith("java.")||name.startsWith("kotlin."))return true;
+        int dot=name.lastIndexOf('.');
+        String simple=dot<0?name:name.substring(dot+1);
+        int inner=simple.indexOf('$');
+        if(inner>0)simple=simple.substring(0,inner);
+        return simple.length()>2&&(Character.isUpperCase(simple.charAt(0))||simple.matches(".*[A-Z].*"));
     }
 
     /** A readable signature for diagnostics, e.g. {@code i1(boolean)}. */

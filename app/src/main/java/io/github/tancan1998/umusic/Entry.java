@@ -274,6 +274,23 @@ public final class Entry extends XposedModule {
     synchronized void hit(String feature){state(feature).hits++;flush(false);}
     synchronized void warning(String feature,String target,Throwable error){state(feature).error+=target+": "+error.getClass().getSimpleName()+"; ";Log.w(TAG,target,error);}
     synchronized void note(String feature,String detail){state(feature).error+=detail+"; ";}
+    /**
+     * The method hostdb recorded for one role, or null when nothing is known.
+     *
+     * <p>Feature hooks share the record with the settings path, so the role name is the
+     * feature and the record's entry names both class and method.
+     */
+    String recordedMethod(String feature,String owner){
+        if(hostRecord==null)return null;
+        String value=hostRecord.hooks.get(feature);
+        if(value==null)return null;
+        HostDb.Target target=HostDb.Target.decode(value);
+        if(target==null||target.classOnly())return null;
+        // Only trust the record when it points at the class this hook is written against.
+        if(owner!=null&&!owner.equals(target.owner))return null;
+        return target.method;
+    }
+
     /** Debug-only tracing: logged, never folded into the diagnostics counters. */
     void debug(String feature,String detail){if(BuildConfig.DEBUG)Log.i(TAG,feature+" "+detail);}
     void replace(final String feature,String owner,String name,final Class<?> ret,final Object value,String...types){
@@ -421,7 +438,9 @@ public final class Entry extends XposedModule {
         }
         Class<?> gate=validator.resolve("splash.gate",record.owner("splash.gate"));
         if(gate==null)return;
-        Method decision=validator.method(gate,"a()I");
+        // The stored record names the method; the shape fallback keeps working for hosts
+        // recorded before that field existed.
+        Method decision=validator.method(gate,record.methodOf("splash.gate"));
         if(decision==null)decision=singleIntMethod(gate);
         if(decision==null)return;
         try{

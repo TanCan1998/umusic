@@ -151,7 +151,19 @@ final class HostDb {
             if(role!=null&&target!=null)hooks.put(role,target.encode());
         }
 
-        String owner(String role){
+        /** The method recorded for a role, as {@code name(params)ret}, or empty when absent. */
+    String methodOf(String role){
+        Target target=target(role);
+        if(target==null||target.classOnly())return "";
+        StringBuilder sb=new StringBuilder(target.method).append('(');
+        for(int i=0;i<target.params.length;i++){
+            if(i>0)sb.append(',');
+            sb.append(target.params[i]);
+        }
+        return sb.append(')').toString();
+    }
+
+    String owner(String role){
             Target t=target(role);
             return t==null?null:t.owner;
         }
