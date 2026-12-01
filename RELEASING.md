@@ -13,7 +13,14 @@
 | `Xposed-Modules-Repo/io.github.tancan1998.umusic` | LICENSE / README / SUMMARY / Release | 官方收录仓，LSPosed 与 Vector 的模块列表从这里读取 |
 | `TanCan1998/io.github.tancan1998.umusic` | 同上 | 个人镜像，官方收录失效时仍可分发 |
 
-标签命名不同：源码仓用 `v1.8`，两个分发仓用 `19-1.8`（`versionCode-versionName`），跟随 Xposed-Modules-Repo 的惯例。发布由 `tools/publish_release.py` 一次完成：源码仓建 Release，两个分发仓建同字节 Release 并同步文档。
+标签命名不同，脚本按各自的规范生成：
+
+- 源码仓：`v<versionName>`，如 `v1.8`，由推送的标签触发；
+- 两个分发仓：`<versionCode>-<versionName>`，如 `19-1.8`，跟随 Xposed-Modules-Repo 的惯例。**模块 tag 只从 `release.json` 生成，不沿用触发 CI 的 ref**，打错源码标签会直接报错退出，不会产出编号错误的模块版本。
+
+`tools/publish_release.py` 每次都是**对账**而非创建：缺 Release 就建，已有就更新标题与正文，附件只在缺失或大小不同时才上传。因此部分失败后重跑可以修复状态，不会卡在「Release 已存在」。
+
+手动重同步用 `workflow_dispatch` 并填 tag：该模式（`SYNC_ONLY=1`）**不重新构建**，而是从源码仓已有 Release 下载产物再镜像，避免在分支上重建出与标签不对应的字节。
 
 主仓库：https://github.com/TanCan1998/umusic
 个人模块分发：https://github.com/TanCan1998/io.github.tancan1998.umusic

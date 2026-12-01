@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag whose release should be synced to every repository
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -62,8 +67,18 @@ jobs:
       - name: Publish tagged release and module distribution
         if: startsWith(github.ref, 'refs/tags/')
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MODULE_REPO_TOKEN: ${{ secrets.MODULE_REPO_TOKEN }}
+        run: python3 tools/publish_release.py
+      # Re-syncing never rebuilds: the bytes come from the source release that already
+      # exists, so a manual run cannot publish something no tag describes.
+      - name: Sync an existing release to every repository
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODULE_REPO_TOKEN: ${{ secrets.MODULE_REPO_TOKEN }}
+          GITHUB_REF_NAME: ${{ inputs.tag || github.ref_name }}
+          SYNC_ONLY: '1'
         run: python3 tools/publish_release.py
     permissions:
       contents: write
