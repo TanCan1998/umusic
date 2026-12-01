@@ -46,8 +46,10 @@ jobs:
           python3 tools/fetch_host.py --only version | tee /tmp/detect.txt
           version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if ls hostdb/*.json >/dev/null 2>&1 && grep -l "\"$version\"" hostdb/*.json >/dev/null 2>&1; then
+          # Records are named after the version string, so the file name is the check.
+          if [ -f "hostdb/${version}.json" ]; then
             echo "known=true" >> "$GITHUB_OUTPUT"
+            echo "already recorded: ${version}"
           else
             echo "known=false" >> "$GITHUB_OUTPUT"
           fi

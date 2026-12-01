@@ -80,13 +80,24 @@ final class HostDb {
             if(value==null||value.isEmpty())return null;
             if(value.indexOf('#')<0)return new Target(value,"",new String[0]);   // class-only role
             int hash=value.indexOf('#');
-            int open=value.indexOf('(',hash+1);
-            int close=value.lastIndexOf(')');
-            if(hash<=0||open<0||close<open)return null;
             String owner=value.substring(0,hash);
-            String method=value.substring(hash+1,open);
-            String inside=value.substring(open+1,close);
-            String[] params=inside.isEmpty()?new String[0]:inside.split(",");
+            String rest=value.substring(hash+1);
+            // Generated records name the method without parameter types, e.g. "Class#a";
+            // hand-written ones spell them out as "Class#a()I". Both must decode.
+            int open=rest.indexOf('(');
+            String method;
+            String[] params;
+            if(open<0){
+                int close=rest.indexOf(')');
+                method=close>=0?rest.substring(0,close):rest;
+                params=new String[0];
+            }else{
+                int close=rest.lastIndexOf(')');
+                if(close<open)return null;
+                method=rest.substring(0,open);
+                String inside=rest.substring(open+1,close);
+                params=inside.isEmpty()?new String[0]:inside.split(",");
+            }
             if(owner.isEmpty()||method.isEmpty())return null;
             return new Target(owner,method,params);
         }
@@ -121,8 +132,10 @@ final class HostDb {
             if(root==null)return null;
             Record record=new Record();
             record.versionCode=root.optInt("versionCode",-1);
-            if(record.versionCode<=0)return null;
             record.versionName=root.optString("versionName","");
+            // Generated records key on versionName alone, so a record is valid with either.
+            if(record.versionCode<=0&&(record.versionName==null||record.versionName.isEmpty()))return null;
+            if(record.versionCode<0)record.versionCode=0;
             record.source=root.optString("source","scan");
             record.verified=root.optBoolean("verified",false);
             record.createdAt=root.optLong("createdAt",0);
@@ -177,6 +190,20 @@ final class HostDb {
      * on the store's version string because the host's manifest cannot always be read, so a
      * build recorded that way must still be found here.
      */
+    /** Looks a record up by the store's version string. */
+    Record findByName(String versionName){
+        if(versionName==null||versionName.isEmpty())return null;
+        String raw=prefs.getString(PREFIX_NAME+versionName,null);
+        if(raw==null)return null;
+        try{return Record.fromJson(new JSONObject(raw));}
+        catch(Throwable t){return null;}
+    }
+
+    /** The preference key a record was stored under. */
+    private static String keyOf(Record record){
+        return record.versionCode>0?PREFIX+record.versionCode:PREFIX_NAME+record.versionName;
+    }
+
     Record find(int versionCode){
         String raw=prefs.getString(PREFIX+versionCode,null);
         if(raw==null){
@@ -197,8 +224,13 @@ final class HostDb {
      * earlier run had already resolved.
      */
     void put(Record record){
-        if(record==null||record.versionCode<=0)return;
-        Record existing=find(record.versionCode);
+        if(record==null)return;
+        // A record generated from the store carries only versionName, because this host's
+        // manifest cannot always be read. Dropping those would leave the bundled snapshot
+        // unusable, so either key is accepted.
+        boolean byName=record.versionCode<=0&&record.versionName!=null&&!record.versionName.isEmpty();
+        if(record.versionCode<=0&&!byName)return;
+        Record existing=byName?findByName(record.versionName):find(record.versionCode);
         if(existing!=null&&!shouldReplace(existing,record)){
             boolean changed=false;
             for(java.util.Map.Entry<String,String> e:record.hooks.entrySet()){
@@ -207,7 +239,7 @@ final class HostDb {
             if(!changed)return;
             JSONObject merged=existing.toJson();
             if(merged==null)return;
-            prefs.edit().putString(PREFIX+existing.versionCode,merged.toString()).apply();
+            prefs.edit().putString(keyOf(existing),merged.toString()).apply();
             return;
         }
         // Never lose a target that is already known: a scan can only add to what the bundle
@@ -220,13 +252,17 @@ final class HostDb {
         JSONObject json=record.toJson();
         if(json==null)return;
         android.content.SharedPreferences.Editor edit=prefs.edit();
-        edit.putString(PREFIX+record.versionCode,json.toString());
-        // A record generated from the store is keyed by versionName, so index it both ways.
-        if(record.versionName!=null&&!record.versionName.isEmpty()){
+        if(byName){
             edit.putString(PREFIX_NAME+record.versionName,json.toString());
+        }else{
+            edit.putString(PREFIX+record.versionCode,json.toString());
+            if(record.versionName!=null&&!record.versionName.isEmpty()){
+                // Index the same record by name too, so a later lookup by either key hits.
+                edit.putString(PREFIX_NAME+record.versionName,json.toString());
+            }
         }
         edit.apply();
-        addToIndex(record.versionCode);
+        if(!byName)addToIndex(record.versionCode);
     }
 
     private boolean shouldReplace(Record existing,Record incoming){

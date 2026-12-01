@@ -95,6 +95,7 @@ final class HostResolver {
         if(current!=null)return current;
         long start=System.nanoTime();
         HostDb.Record stored=db.find(versionCode);
+        if(stored==null)stored=db.findByName(versionName);   // generated records key on the name
         if(!recorded)peekTrace="find="+(stored==null?"null":"hit")+" idx="+db.index().size();
         if(stored!=null&&validate(stored)){
             current=stored;

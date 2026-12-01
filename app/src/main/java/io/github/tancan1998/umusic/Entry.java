@@ -141,7 +141,12 @@ public final class Entry extends XposedModule {
         HostDb db=new HostDb(app);
         // Always merge: a known build must never need the network or a scan.
         String moduleApk=moduleApkPath();
-        java.util.List<HostDb.Record> bundled=HostDbRemote.readBundled(app,moduleApk);
+        java.util.List<HostDb.Record> bundled=new java.util.ArrayList<>();
+        String readNote="none";
+        try{
+            bundled=HostDbRemote.readBundled(app,moduleApk);
+            readNote="ok";
+        }catch(Throwable t){readNote=t.getClass().getSimpleName();}
         if(BuildConfig.DEBUG)Log.i(TAG,"bundled records "+bundled.size()+" from "+moduleApk);
         db.merge(bundled);
         db.prune(code);
@@ -164,6 +169,7 @@ public final class Entry extends XposedModule {
     private final java.util.concurrent.atomic.AtomicBoolean resolverReady=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile Thread resolverThread;
     private volatile String resolveFailure="not-started";
+    private volatile String bundleNote="";
     private final java.util.concurrent.atomic.AtomicBoolean settingsInstalled=new java.util.concurrent.atomic.AtomicBoolean();
 
     /**

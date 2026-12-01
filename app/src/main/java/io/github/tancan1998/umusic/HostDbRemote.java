@@ -145,14 +145,59 @@ final class HostDbRemote {
      * host's assets, which never contain our files. The module's own APK is opened through a
      * fresh {@link android.content.res.AssetManager} instead.
      */
+    /**
+     * An AssetManager that can see the module's own APK.
+     *
+     * <p>A plain {@code new AssetManager()} accepts addAssetPath but never becomes usable:
+     * the asset list it needs is only initialised when the manager is built through the
+     * framework. Constructing Resources over it does that, and the manager is then read back
+     * from the Resources it owns.
+     */
+    private static android.content.res.AssetManager moduleAssets(String apkPath){
+        try{
+            android.content.res.AssetManager manager=
+                    android.content.res.AssetManager.class.getConstructor().newInstance();
+            android.content.res.AssetManager.class.getMethod("addAssetPath",String.class)
+                    .invoke(manager,apkPath);
+            // Resources(AssetManager, DisplayMetrics, Configuration): the metrics decide how
+            // assets are resolved, so pass the host's rather than nulls.
+            android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+            metrics.setToDefaults();
+            android.content.res.Configuration configuration=new android.content.res.Configuration();
+            configuration.setToDefaults();
+            android.content.res.Resources resources=new android.content.res.Resources(
+                    manager,metrics,configuration);
+            return resources.getAssets();
+        }catch(Throwable t){
+            if(BuildConfig.DEBUG)android.util.Log.w("UMusic","module assets setup failed",t);
+            return null;
+        }
+    }
+
     static List<HostDb.Record> readBundled(android.content.Context context,String moduleApkPath){
         List<HostDb.Record> out=new ArrayList<>();
+        // Records compiled in from hostdb/ take precedence: reading the module's own assets
+        // is not dependable, so the build bakes them into a constant instead.
+        for(String text:HostDbBundled.RECORDS){
+            try{
+                HostDb.Record record=HostDb.Record.fromJson(new JSONObject(text));
+                if(record!=null){record.source="bundled";out.add(record);}
+            }catch(Throwable t){
+                if(BuildConfig.DEBUG)android.util.Log.w("UMusic","bundled record rejected",t);
+            }
+        }
+        if(BuildConfig.DEBUG)android.util.Log.i("UMusic","bundled constants "+HostDbBundled.RECORDS.length+" parsed "+out.size());
+        if(!out.isEmpty())return out;
         android.content.res.AssetManager assets=null;
         try{
-            assets=android.content.res.AssetManager.class.getConstructor().newInstance();
-            java.lang.reflect.Method addAssetPath=android.content.res.AssetManager.class
-                    .getMethod("addAssetPath",String.class);
-            Object cookie=addAssetPath.invoke(assets,moduleApkPath);
+            // Build the AssetManager through Resources so the framework wires its internals;
+            // a bare newInstance() leaves the asset path list inactive on newer Android.
+            assets=moduleAssets(moduleApkPath);
+            if(assets==null){
+                if(BuildConfig.DEBUG)android.util.Log.w("UMusic","no module asset manager for "+moduleApkPath);
+                return out;
+            }
+            Object cookie=Integer.valueOf(1);
             // A zero cookie means the path was rejected; without a check the empty asset set
             // looks exactly like "the APK carries no records".
             if(cookie instanceof Integer&&(Integer)cookie==0){

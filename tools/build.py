@@ -16,6 +16,39 @@ def generate_build_config(root,out,debug):
     print('build mode','debug' if debug else 'release')
     return src
 
+
+def generate_hostdb(root,out):
+    """Turns hostdb/*.json into a Java constant.
+
+    The module cannot read its own assets at runtime: the framework hands an Xposed module
+    the host's AssetManager, and a manually built one does not expose the module's files on
+    current Android. Compiling the records in sidesteps that entirely, and at a kilobyte of
+    data the size cost is nil.
+    """
+    import json as _json
+    src=out/'HostDbBundled.java'
+    entries=[]
+    folder=root/'hostdb'
+    if folder.is_dir():
+        for path in sorted(folder.glob('*.json')):
+            text=path.read_text().strip()
+            if not text:
+                continue
+            entries.append('            %s' % _json.dumps(text))
+    body=',\n'.join(entries) if entries else ''
+    src.write_text(
+        'package io.github.tancan1998.umusic;\n'
+        '\n'
+        '/** Host records compiled in from hostdb/ at build time. */\n'
+        'final class HostDbBundled {\n'
+        '    private HostDbBundled(){}\n'
+        '\n'
+        '    static final String[] RECORDS={\n' + body + '\n' +
+        '    };\n'
+        '}\n')
+    print('hostdb records embedded:',len(entries))
+    return src
+
 def run(args,log):
  with (out/log).open('w') as f:p=subprocess.run([str(a) for a in args],stdout=f,stderr=subprocess.STDOUT)
  if p.returncode:print((out/log).read_text()[-6000:]);raise SystemExit(p.returncode)
@@ -29,6 +62,7 @@ sources=list((ROOT/'app/src/main/java').rglob('*.java'))
 # release; local runs default to debug so the timing hooks stay reachable.
 debug=os.environ.get('UMUSIC_DEBUG','1') not in ('0','false','False')
 sources.append(str(generate_build_config(ROOT,out,debug)))
+sources.append(str(generate_hostdb(ROOT,out)))
 run(['javac','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',classes]+sources,'javac.log')
 run(['jar','cf',out/'code.jar','-C',classes,'.'],'jar.log')
 dex=out/'dex';shutil.rmtree(dex,ignore_errors=True);dex.mkdir()

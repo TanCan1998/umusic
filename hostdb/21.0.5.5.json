@@ -1,18 +1,15 @@
 {
-  "schema": 1,
+  "schema": 2,
   "versionCode": 7755,
   "versionName": "21.0.5.5",
+  "version": "21.0.5.5",
   "source": "bundled",
   "verified": true,
   "createdAt": 1795965000000,
-  "roles": {
+  "hooks": {
     "settings.drawer": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.d",
     "settings.page": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.f",
     "settings.carrier": "com.tencent.qqmusic.fragment.morefeatures.settings.providers.z",
-    "splash.gate": "com.tencent.qqmusic.business.ad.splash.f"
-  },
-  "methods": {
-    "settings.carrier.create": "create()Lcom/tencent/qqmusic/fragment/morefeatures/settings/base/Setting;",
-    "splash.gate.decision": "a()I"
+    "splash.gate": "com.tencent.qqmusic.business.ad.splash.f#a"
   }
 }
