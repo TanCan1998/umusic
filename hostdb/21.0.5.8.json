@@ -9,7 +9,10 @@
     "search.hot_ad": "com/tencent/qqmusic/fragment/search/q#i1",
     "search.yuanbao": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#U4",
     "search.ai_logo": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#E5",
-    "vip.remind": "com/tencent/qqmusic/dialog/vipremind/f#q"
+    "vip.remind": "com/tencent/qqmusic/dialog/vipremind/f#q",
+    "player.bottom.enqueue": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.y#d7(com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent)",
+    "player.bottom.type": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#d()",
+    "player.bottom.show": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#h()"
   },
   "version": "21.0.5.8",
   "apk": {

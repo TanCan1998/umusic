@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "versionCode": 7755,
+  "versionName": "21.0.5.5",
+  "source": "generated",
+  "verified": true,
+  "createdAt": 0,
+  "hooks": {
+    "settings.drawer": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.d",
+    "settings.page": "com.tencent.qqmusic.fragment.morefeatures.settings.packages.f",
+    "settings.carrier": "com.tencent.qqmusic.fragment.morefeatures.settings.providers.z",
+    "splash.gate": "com.tencent.qqmusic.business.ad.splash.f#a",
+    "player.bottom.enqueue": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.y#d7(com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent)",
+    "player.bottom.type": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#d()",
+    "player.bottom.show": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#h()"
+  }
+}

@@ -5,6 +5,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -48,6 +49,7 @@ final class AdFeatures {
         skip(PLAYER, eggs, "d", boolean.class, false, SONG);
         skip(PLAYER, eggs, "h", boolean.class, false, SONG);
         installRotateRequest(module, loader);
+        module.expected(PLAYER); // The bottom queue is installed when the versioned record is ready.
         skip(PLAYER, QQ + "modular.module.musichall.frames.radar.ad.k", "p", boolean.class, false);
 
         String banners = QQ + "business.ad.platformAd.BannerManager";
@@ -218,6 +220,95 @@ final class AdFeatures {
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             // Optional caller optimization on compatible frameworks.
         }
+    }
+
+    static boolean installPlayerBottomPromotions(Entry module, ClassLoader loader, HostDb.Record record) {
+        HostDb.Target target = record == null ? null : record.target("player.bottom.enqueue");
+        if (target == null) return false;
+        String playerPackage = QQ + "business.playernew.view.playersong.";
+        try {
+            if (!target.owner.startsWith(playerPackage) || target.params.length != 1
+                    || !target.params[0].startsWith(playerPackage)) {
+                throw new NoSuchMethodException("invalid player queue signature");
+            }
+            Class<?> eventType = Class.forName(target.params[0], false, loader);
+            Method enqueue = method(loader, target.owner, target.method, void.class, eventType);
+            if (Modifier.isStatic(enqueue.getModifiers()) || Modifier.isAbstract(enqueue.getModifiers())) {
+                throw new NoSuchMethodException("invalid player queue method");
+            }
+            Method eventName = playerEventAccessor(record, "player.bottom.type", eventType);
+            Method isShow = playerEventAccessor(record, "player.bottom.show", eventType);
+            if (eventName.getReturnType() != String.class || isShow.getReturnType() != boolean.class) {
+                throw new NoSuchMethodException("invalid player event accessors");
+            }
+            Method eventPosition = playerEventPosition(eventType, playerPackage);
+            Object bottom = enumConstant(eventPosition.getReturnType(), "BOTTOM");
+            bind(module, enqueue, "player-bottom-promotions", chain -> {
+                Object item = chain.getArg(0);
+                if (item == null || !module.enabled(PLAYER) || eventPosition.invoke(item) != bottom
+                        || !((Boolean) isShow.invoke(item))
+                        || !isPlayerBottomPromotion((String) eventName.invoke(item))) {
+                    return chain.proceed();
+                }
+                module.entered(PLAYER);
+                module.hit(PLAYER);
+                return null;
+            });
+            module.installed(PLAYER);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            module.warning(PLAYER, "player bottom promotions", error);
+            return false;
+        }
+    }
+
+    private static Method playerEventAccessor(HostDb.Record record, String role, Class<?> eventType)
+            throws ReflectiveOperationException {
+        HostDb.Target target = record.target(role);
+        if (target == null || target.classOnly() || !eventType.getName().equals(target.owner)
+                || target.params.length != 0) throw new NoSuchMethodException(role);
+        Method accessor = eventType.getDeclaredMethod(target.method);
+        if (Modifier.isStatic(accessor.getModifiers()) || Modifier.isAbstract(accessor.getModifiers())) {
+            throw new NoSuchMethodException(role);
+        }
+        accessor.setAccessible(true);
+        return accessor;
+    }
+
+    private static Method playerEventPosition(Class<?> eventType, String playerPackage)
+            throws ReflectiveOperationException {
+        Method position = null;
+        for (Method candidate : eventType.getDeclaredMethods()) {
+            Class<?> type = candidate.getReturnType();
+            if (candidate.getParameterCount() != 0 || Modifier.isStatic(candidate.getModifiers())
+                    || !type.isEnum() || !type.getName().startsWith(playerPackage)
+                    || enumConstant(type, "BOTTOM") == null || enumConstant(type, "TOP_MIDDLE") == null
+                    || enumConstant(type, "FULL_SCREEN") == null) continue;
+            if (position != null) throw new NoSuchMethodException("ambiguous player event position");
+            position = candidate;
+        }
+        if (position == null) throw new NoSuchMethodException("player event position");
+        position.setAccessible(true);
+        return position;
+    }
+
+    private static Object enumConstant(Class<?> type, String name) {
+        for (Object constant : type.getEnumConstants()) {
+            if (((Enum<?>) constant).name().equals(name)) return constant;
+        }
+        return null;
+    }
+
+    private static boolean isPlayerBottomPromotion(String type) {
+        if (type == null) return false;
+        return switch (type) {
+            case "TYPE_MIXER_GUIDE", "TYPE_KUIKLY_BOTTOM", "TYPE_FLOW_TUNES_TIPS",
+                    "TYPE_AUTO_MIX", "TYPE_PERSONAL_IMMERSIVE_GUIDE", "TYPE_QUALITY_EFFECT_REC",
+                    "TYPE_QUALITY_GUIDE", "TYPE_PLAYER_SVIP_QUALITY_TIPS", "TYPE_VIDEO_GUIDE",
+                    "TYPE_SONY_BOTTOM_GUIDE", "TYPE_SEARCH_FREE_LISTEN_FOR_USER_GROWTH",
+                    "TYPE_UN_LOGIN_PLAY_RECOMMEND" -> true;
+            default -> false;
+        };
     }
 
     private static void installRotateRequest(Entry module, ClassLoader loader) {

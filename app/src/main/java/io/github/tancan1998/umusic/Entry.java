@@ -76,7 +76,8 @@ public final class Entry extends XposedModule {
             boolean ready=context!=null&&prepareResolver(context);
             installAll(loader);
             installDiagnostics();
-            if(!ready)scheduleResolverInit(context);
+            if(ready)startHostResolution();
+            else scheduleResolverInit(context);
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
         finally { startupComplete = true; }
     }
@@ -225,20 +226,33 @@ public final class Entry extends XposedModule {
                 resolverReady.set(false);   // not ready yet: retry on the next resume
                 return;
             }
-            // A cold start usually has no usable record yet, so the splash gate could not be
-            // installed: its role only exists in the published database. Install it once the
-            // record that carries it has arrived. The settings integration is not repeated —
-            // it already ran from the runtime record and re-running it would hook twice.
-            resolver.onResolved=()->installSplash(loader);
-            resolver.ensure(true);
-            if(settingsInstalled.compareAndSet(false,true)){
-                HostSettings.install(this,loader,resolver.peek(),validator);
-                installSplash(loader);
-            }
+            startHostResolution();
         }catch(Throwable t){
             resolverReady.set(false);
             Log.w(TAG,"resolver init failed",t);
         }
+    }
+
+    private void startHostResolution() {
+        resolver.onResolved = this::installResolvedHooks;
+        HostDb.Record record = resolver.peek();
+        if (settingsInstalled.compareAndSet(false, true)) {
+            HostSettings.install(this, loader, record, validator);
+        }
+        installResolvedHooks();
+        resolver.ensure(true, !playerBottomInstalled.get());
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean playerBottomInstalled = new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void installResolvedHooks() {
+        HostDb.Record record = resolver.peek();
+        if (record == null) return;
+        if (playerBottomInstalled.compareAndSet(false, true)
+                && !AdFeatures.installPlayerBottomPromotions(this, loader, record)) {
+            playerBottomInstalled.set(false);
+        }
+        installSplash(loader);
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean lifecycleRegistered=new java.util.concurrent.atomic.AtomicBoolean();
@@ -515,7 +529,7 @@ public final class Entry extends XposedModule {
     void settingChanged(){main.post(()->{UiFeatures.refresh();DailySign.maybe(context);});flush(true);}
     private synchronized String report(){
         JSONObject root=new JSONObject();try{
-            root.put("module","U音 1.8");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
+            root.put("module","U音 1.9");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
             root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);root.put("hostResolve",resolver==null?("none/"+resolveFailure):resolver.state());
             root.put("hostAdaptMs",resolver==null?-1:resolver.lastElapsedMs());root.put("hostAdaptFrom",resolver==null?"":resolver.lastSource());

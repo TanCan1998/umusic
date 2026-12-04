@@ -175,6 +175,9 @@ public class HostDbTest {
   HostDb.Record got=db.find(7755);
   check(got!=null&&got.source.equals("scan"),"round trip keeps the scan record");
   check("com.tencent.qqmusic.fragment.morefeatures.settings.packages.f".equals(got.owner("settings.page")),"role survives JSON");
+  HostDb.Target generated=HostDb.Target.decode("com/tencent/Queue#insert(com/tencent/Event)");
+  check("com.tencent.Queue".equals(generated.owner)&&"com.tencent.Event".equals(generated.params[0]),
+        "generated slash-separated class names work as runtime types");
   db.put(rec(7755,"bundled",true,50));
   check(db.find(7755).verified,"verified record wins even when older");
   db.put(rec(7755,"scan",false,999));

@@ -102,7 +102,10 @@ final class HostResolver {
         if(current!=null)return current;
         long start=System.nanoTime();
         HostDb.Record stored=db.find(versionCode);
-        if(stored==null)stored=db.findByName(versionName);   // generated records key on the name
+        // A freshly bundled record may have been generated with only the version name.
+        HostDb.Record named=db.findByName(versionName);
+        if(stored==null||!matchesVersion(stored)
+                ||(matchesVersion(named)&&HostDb.rank(named.source)>HostDb.rank(stored.source)))stored=named;
         if(!recorded)peekTrace="find="+(stored==null?"null":"hit")+" src="+(stored==null?"-":stored.source)+" idx="+db.index().size();
         if(stored!=null&&validate(stored)){
             current=stored;
@@ -141,15 +144,19 @@ final class HostResolver {
      * the user is told once that an adaptation is running.
      */
     void ensure(boolean allowScan){
+        ensure(allowScan, false);
+    }
+
+    void ensure(boolean allowScan, boolean refreshStored){
         HostDb.Record stored=peek();
-        // A record that only carries this launch's own hook targets must not stop the
-        // search: the published database knows roles a scan cannot infer, so it still runs.
-        if(stored!=null&&settled()){state="stored:"+stored.versionCode;return;}
+        boolean hasTrustedRecord=stored!=null&&settled();
+        // An older record can still supply settings and splash while it is missing a newer role.
+        if(hasTrustedRecord&&!refreshStored){state="stored:"+stored.versionCode;return;}
         if(!resolving.compareAndSet(false,true)){state="busy";return;}
         state="started";
         long started=System.currentTimeMillis();
         announceIfNeeded();
-        pool.execute(()->resolve(allowScan,started));
+        pool.execute(()->resolve(allowScan&&!hasTrustedRecord,started));
     }
 
     /**
@@ -288,6 +295,7 @@ final class HostResolver {
     }
 
     private void adopt(HostDb.Record record,long started){
+        if(record.versionCode<=0)record.versionCode=versionCode;
         record.createdAt=System.currentTimeMillis();
         if(!recorded){
             recorded=true;
@@ -304,8 +312,14 @@ final class HostResolver {
         if(notify!=null)main.post(notify);
     }
 
+    private boolean matchesVersion(HostDb.Record record){
+        return record!=null&&(record.versionCode<=0||record.versionCode==versionCode)
+                &&(record.versionName==null||record.versionName.isEmpty()||versionName.isEmpty()
+                ||record.versionName.equals(versionName));
+    }
+
     private boolean validate(HostDb.Record record){
-        if(record==null)return false;
+        if(!matchesVersion(record))return false;
         // Only the roles HostValidator knows how to judge are checked here. The rest are
         // ordinary method hooks validated at registration time, and rejecting the whole
         // record because one of them is unrecognised would discard every other resolution.

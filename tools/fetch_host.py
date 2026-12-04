@@ -51,6 +51,8 @@ MARKERS = [
     ('vip.remind', 'openVipRemindDialog', 'com.tencent.qqmusic.dialog.vipremind'),
 ]
 
+PLAYER_PACKAGE = 'com/tencent/qqmusic/business/playernew/view/playersong/'
+PLAYER_QUEUE_MARKERS = ('add event  =', 'GuidePopManager')
 WORKERS = 16
 
 
@@ -307,7 +309,8 @@ class Dex:
         self.str_size = struct.unpack_from('<I', data, 56)[0]
         self.str_off = struct.unpack_from('<I', data, 60)[0]
         self.type_off = struct.unpack_from('<I', data, 68)[0]
-        self.method_off = struct.unpack_from('<I', data, 92)[0]
+        self.proto_off = struct.unpack_from('<I', data, 76)[0]
+        self.method_size, self.method_off = struct.unpack_from('<II', data, 88)
         self.class_defs_size = struct.unpack_from('<I', data, 96)[0]
         self.class_defs_off = struct.unpack_from('<I', data, 100)[0]
 
@@ -325,21 +328,95 @@ class Dex:
                 wanted[value] = index
         return wanted
 
-    def owner_of(self, method_index):
-        # method_id layout: class_idx(u2) proto_idx(u2) name_idx(u4)
-        if method_index * 8 + 8 > len(self.d):
-            raise ValueError('method index out of range: %d' % method_index)
-        off = self.method_off + method_index * 8
-        class_index = struct.unpack_from('<H', self.d, off)[0]
-        name_index = struct.unpack_from('<I', self.d, off + 4)[0]
-        type_index = struct.unpack_from('<I', self.d, self.type_off + class_index * 4)[0]
-        return self.string(type_index).strip('L;'), self.string(name_index)
+    def descriptor(self, type_index):
+        index = struct.unpack_from('<I', self.d, self.type_off + type_index * 4)[0]
+        return self.string(index)
+
+    def method_id(self, index):
+        if not 0 <= index < self.method_size:
+            raise ValueError('method index out of range: %d' % index)
+        return struct.unpack_from('<HHI', self.d, self.method_off + index * 8)
+
+    def owner_of(self, index):
+        owner, _, name = self.method_id(index)
+        return self.descriptor(owner)[1:-1], self.string(name)
+
+    def signature(self, index):
+        _, proto, _ = self.method_id(index)
+        ret, params_off = struct.unpack_from('<II', self.d, self.proto_off + proto * 12 + 4)
+        count = struct.unpack_from('<I', self.d, params_off)[0] if params_off else 0
+        params = struct.unpack_from('<%dH' % count, self.d, params_off + 4) if count else ()
+        return self.descriptor(ret), tuple(self.descriptor(t) for t in params)
+
+    def instructions(self, code_off):
+        count = struct.unpack_from('<I', self.d, code_off + 12)[0]
+        code = struct.unpack_from('<%dH' % count, self.d, code_off + 16)
+        offset = 0
+        while offset < count:
+            unit = code[offset]
+            opcode = unit & 0xff
+            if unit in (0x100, 0x200, 0x300):
+                size = code[offset + 1]
+                if unit == 0x100:
+                    width = 4 + 2 * size
+                elif unit == 0x200:
+                    width = 2 + 4 * size
+                else:
+                    size = code[offset + 2] | code[offset + 3] << 16
+                    width = 4 + (code[offset + 1] * size + 1) // 2
+            elif opcode == 0x18:
+                width = 5
+            elif opcode in (0xfa, 0xfb):
+                width = 4
+            elif opcode in (0x03, 0x06, 0x09, 0x14, 0x17, 0x1b, 0x24, 0x25, 0x26, 0x2a, 0x2b, 0x2c, 0xfc, 0xfd) or 0x6e <= opcode <= 0x78:
+                width = 3
+            elif opcode in (0x02, 0x05, 0x08, 0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c, 0x1f, 0x20, 0x22, 0x23, 0x29, 0xfe, 0xff) or 0x2d <= opcode <= 0x3d or 0x44 <= opcode <= 0x6d or 0x90 <= opcode <= 0xaf or 0xd0 <= opcode <= 0xe2:
+                width = 2
+            else:
+                width = 1
+            yield code[offset:offset + width]
+            offset += width
+
+    def player_queue(self, index, code_off, owner, name, tag_index):
+        ret, params = self.signature(index)
+        if ret != 'V' or len(params) != 1 or not params[0].startswith('L' + PLAYER_PACKAGE):
+            return None
+        event = params[0][1:-1]
+        names, show_flags = set(), set()
+        seen_tag = False
+        for instruction in self.instructions(code_off):
+            opcode = instruction[0] & 0xff
+            if opcode == 0x1a and instruction[1] == tag_index:
+                seen_tag = True
+            elif opcode == 0x1b and (instruction[1] | instruction[2] << 16) == tag_index:
+                seen_tag = True
+            elif opcode in (0x6e, 0x74):  # invoke-virtual, including the range form
+                reference = instruction[1]
+                called_owner, called_name = self.owner_of(reference)
+                if called_owner != event:
+                    continue
+                called_ret, called_params = self.signature(reference)
+                if called_params:
+                    continue
+                if called_ret == 'Ljava/lang/String;' and not seen_tag:
+                    names.add(called_name)
+                elif called_ret == 'Z' and seen_tag:
+                    show_flags.add(called_name)
+        if not seen_tag or len(names) != 1 or len(show_flags) != 1:
+            return None
+        dotted_owner = owner.replace('/', '.')
+        dotted_event = event.replace('/', '.')
+        return (
+            f'{dotted_owner}#{name}({dotted_event})',
+            f'{dotted_event}#{names.pop()}()',
+            f'{dotted_event}#{show_flags.pop()}()',
+        )
 
     def scan(self, wanted):
         """Every (literal, owner, method) whose code mentions one of the wanted literals."""
         if not wanted:
             return []
-        by_index = {index: literal for literal, index in wanted.items()}
+        by_index = {index: literal for literal, index in wanted.items() if literal != PLAYER_QUEUE_MARKERS[1]}
         hits = []
         for class_index in range(self.class_defs_size):
             off = self.class_defs_off + class_index * 32
@@ -358,7 +435,7 @@ class Dex:
                 method_index = 0
                 for _ in range(count):
                     diff, p = uleb(self.d, p)
-                    _, p = uleb(self.d, p)
+                    access, p = uleb(self.d, p)
                     code_off, p = uleb(self.d, p)
                     method_index += diff
                     if code_off == 0:
@@ -370,7 +447,12 @@ class Dex:
                         # on it, so it is never the hook target.
                         if name in ('<clinit>', '<init>'):
                             continue
-                        hits.append((literal, owner, name))
+                        queue = None
+                        if literal == PLAYER_QUEUE_MARKERS[0] and not access & 0x8 and owner.startswith(PLAYER_PACKAGE):
+                            tag_index = wanted.get(PLAYER_QUEUE_MARKERS[1])
+                            if tag_index is not None:
+                                queue = self.player_queue(method_index, code_off, owner, name, tag_index)
+                        hits.append((literal, owner, name, queue))
         return hits
 
     def mentions(self, code_off, by_index):
@@ -524,8 +606,8 @@ def records_for(apk_url, apk_size, referer, literals):
                 continue
             dex = Dex(data)
             wanted = dex.wanted_strings(set(literals))
-            for literal, owner, method in dex.scan(wanted):
-                results.setdefault(literal, []).append((owner, method, name))
+            for literal, owner, method, queue in dex.scan(wanted):
+                results.setdefault(literal, []).append((owner, method, queue))
 
     for message in failures:
         log('warning: %s' % message)
@@ -567,6 +649,19 @@ def build_record(version_name, roles, notes):
     return record
 
 
+def add_player_queue(record, hits, notes):
+    candidates = {queue for _, _, queue in hits if queue is not None}
+    if len(candidates) != 1:
+        notes.append('player.bottom: expected one complete event queue, found %d' % len(candidates))
+        return
+    enqueue, event_name, show_flag = candidates.pop()
+    record['hooks'].update({
+        'player.bottom.enqueue': enqueue,
+        'player.bottom.type': event_name,
+        'player.bottom.show': show_flag,
+    })
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--force', action='store_true')
@@ -589,7 +684,7 @@ def main():
         log('already recorded: %s (hostdb %s)' % (info['version_name'], ','.join(existing)))
         return 0
 
-    literals = [marker[1] for marker in MARKERS]
+    literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS)
     hits = records_for(info['url'], info['size'], STORE_URL, literals)
     # The manifest in this build is not plain binary XML (the first element is a provider,
     # not <manifest>), so versionCode cannot be read reliably. Records are keyed by
@@ -599,6 +694,7 @@ def main():
     notes = []
     roles = {role: hits.get(literal, []) for role, literal, _ in MARKERS}
     record = build_record(info['version_name'], roles, notes)
+    add_player_queue(record, hits.get(PLAYER_QUEUE_MARKERS[0], []), notes)
     record['version'] = info['version_name']
     record['apk'] = {'size': info['size'], 'md5': info['md5']}
 

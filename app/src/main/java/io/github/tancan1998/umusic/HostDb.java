@@ -79,9 +79,9 @@ final class HostDb {
 
         static Target decode(String value){
             if(value==null||value.isEmpty())return null;
-            if(value.indexOf('#')<0)return new Target(value,"",new String[0]);   // class-only role
+            if(value.indexOf('#')<0)return new Target(value.replace('/','.'),"",new String[0]);   // class-only role
             int hash=value.indexOf('#');
-            String owner=value.substring(0,hash);
+            String owner=value.substring(0,hash).replace('/','.');
             String rest=value.substring(hash+1);
             // Generated records name the method without parameter types, e.g. "Class#a";
             // hand-written ones spell them out as "Class#a()I". Both must decode.
@@ -96,7 +96,7 @@ final class HostDb {
                 int close=rest.lastIndexOf(')');
                 if(close<open)return null;
                 method=rest.substring(0,open);
-                String inside=rest.substring(open+1,close);
+                String inside=rest.substring(open+1,close).replace('/','.');
                 params=inside.isEmpty()?new String[0]:inside.split(",");
             }
             if(owner.isEmpty()||method.isEmpty())return null;
