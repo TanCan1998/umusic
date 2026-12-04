@@ -44,8 +44,8 @@ jobs:
           python3 tools/fetch_host.py --only version | tee /tmp/detect.txt
           version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # Refresh records that predate the player-bottom hook, even on the same build.
-          if [ -f "hostdb/${version}.json" ] && python3 -c 'import json,sys; hooks=json.load(open(sys.argv[1]))["hooks"]; sys.exit(not all(hooks.get("player.bottom."+key) for key in ("enqueue","type","show")))' "hostdb/${version}.json"; then
+          # Backfill feature roles even if the store has not changed host versions.
+          if [ -f "hostdb/${version}.json" ] && PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import complete_record; sys.exit(not complete_record(json.load(open(sys.argv[1]))))' "hostdb/${version}.json"; then
             echo "known=true" >> "$GITHUB_OUTPUT"
             echo "already recorded: ${version}"
           else

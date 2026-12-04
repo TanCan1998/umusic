@@ -42,7 +42,12 @@ public final class Entry extends XposedModule {
     @Override public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam p) {
         if (!"com.tencent.qqmusic".equals(p.getPackageName())) return;
         loader=p.getDefaultClassLoader();
-        if(!"com.tencent.qqmusic".equals(Application.getProcessName()))return;
+        String process=Application.getProcessName();
+        if(CastSync.PROCESS.equals(process)){
+            startCastProcess();
+            return;
+        }
+        if(!"com.tencent.qqmusic".equals(process))return;
         android.os.HandlerThread diagnostics=new android.os.HandlerThread("umusic-diagnostics");diagnostics.start();writer=new android.os.Handler(diagnostics.getLooper());
         try {
             try{
@@ -81,6 +86,39 @@ public final class Entry extends XposedModule {
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
         finally { startupComplete = true; }
     }
+    private void startCastProcess(){
+        Thread worker=new Thread(()->{
+            try{
+                Context app=null;
+                int code=-1;
+                for(int attempt=0;attempt<60&&code<=0;attempt++){
+                    app=currentContext();
+                    if(app!=null)code=HostResolver.installedVersionCode(app);
+                    if(code<=0)Thread.sleep(100);
+                }
+                if(code<=0)return;
+                String name=HostResolver.installedVersionName(app);
+                for(HostDb.Record bundled:HostDbRemote.readBundled(app,moduleApkPath())){
+                    if(name.equals(bundled.versionName)&&(bundled.versionCode<=0||bundled.versionCode==code)
+                            &&CastSync.install(this,app,loader,bundled))return;
+                }
+                HostDb db=new HostDb(app);
+                HostDb.Record cached=db.find(code);
+                if(cached!=null&&name.equals(cached.versionName)&&(cached.versionCode<=0||cached.versionCode==code)
+                        &&CastSync.install(this,app,loader,cached))return;
+                final int installedCode=code;
+                HostDb.Record fetched=new HostDbRemote(null).fetch(code,name,null,
+                        candidate->name.equals(candidate.versionName)
+                                &&(candidate.versionCode<=0||candidate.versionCode==installedCode)
+                                &&CastSync.supports(loader,candidate));
+                if(fetched!=null)CastSync.install(this,app,loader,fetched);
+            }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            catch(Exception|LinkageError error){Log.w(TAG,"cast process setup",error);}
+        },"umusic-cast-resolve");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     /** Records hooks that registered before the store existed. */
     private synchronized void replayPendingHooks(){
         if(hostRecord==null||pendingHooks.isEmpty())return;
@@ -240,14 +278,17 @@ public final class Entry extends XposedModule {
             HostSettings.install(this, loader, record, validator);
         }
         installResolvedHooks();
-        resolver.ensure(true, !playerBottomInstalled.get());
+        updateCastPreference();
+        resolver.ensure(true,!playerBottomInstalled.get()||!castSupported);
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean playerBottomInstalled = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile boolean castSupported;
 
     private void installResolvedHooks() {
         HostDb.Record record = resolver.peek();
         if (record == null) return;
+        castSupported=CastSync.supports(loader,record);
         if (playerBottomInstalled.compareAndSet(false, true)
                 && !AdFeatures.installPlayerBottomPromotions(this, loader, record)) {
             playerBottomInstalled.set(false);
@@ -527,15 +568,23 @@ public final class Entry extends XposedModule {
     String diagnostics(){return report();}
     void diagnosticChanged(){flush(true);}
     void settingChanged(){main.post(()->{UiFeatures.refresh();DailySign.maybe(context);});flush(true);}
+    void updateCastPreference(){
+        Context app=context;
+        if(app!=null)CastSync.saveEnabled(app,enabled(CastSync.KEY));
+    }
     private synchronized String report(){
         JSONObject root=new JSONObject();try{
-            root.put("module","U音 1.9");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
+            root.put("module","U音 1.10");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
             root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
             root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);root.put("hostResolve",resolver==null?("none/"+resolveFailure):resolver.state());
             root.put("hostAdaptMs",resolver==null?-1:resolver.lastElapsedMs());root.put("hostAdaptFrom",resolver==null?"":resolver.lastSource());
             root.put("hostPeek",resolver==null?"":resolver.peekTrace());root.put("hostRemoteErr",resolver==null?"":resolver.remoteError());root.put("hostScanMs",resolver==null?-1:resolver.lastScanMs());root.put("hostRemoteMs",resolver==null?-1:resolver.lastRemoteMs());
             root.put("hostRemoteNote",resolver==null?"":resolver.firstOutcome);
             root.put("hostPut",hostDb==null?"":hostDb.putTrace);
+            JSONObject cast=new JSONObject();
+            cast.put("status",castSupported?"compatible":"unavailable");
+            cast.put("enabled",enabled(CastSync.KEY));
+            root.put(CastSync.KEY,cast);
             for(Map.Entry<String,Stat> e:stats.entrySet()){
                 Stat s=e.getValue();JSONObject j=new JSONObject();j.put("expected",s.expected);j.put("installed",s.installed);j.put("status",s.installed==0?"unavailable":s.installed==s.expected?"installed":"partial");j.put("entered",s.entered);j.put("hits",s.hits);j.put("enabled",enabled(e.getKey()));j.put("error",s.error);root.put(e.getKey(),j);
             }

@@ -75,6 +75,11 @@ final class HostDbRemote {
      * real-world numbers can replace the placeholders above.
      */
     HostDb.Record fetch(int versionCode,String versionName,long[] timingOut){
+        return fetch(versionCode,versionName,timingOut,record->true);
+    }
+
+    HostDb.Record fetch(int versionCode,String versionName,long[] timingOut,
+                        java.util.function.Predicate<HostDb.Record> accepts){
         List<Future<HostDb.Record>> futures=new ArrayList<>();
         String key=versionName!=null&&!versionName.isEmpty()?versionName:String.valueOf(versionCode);
         for(String mirror:MIRRORS){
@@ -97,16 +102,18 @@ final class HostDbRemote {
         }
         long deadline=System.currentTimeMillis()+CONNECT_TIMEOUT_MS+READ_TIMEOUT_MS;
         try{
-            while(System.currentTimeMillis()<deadline){
+            java.util.HashSet<Future<HostDb.Record>> pending=new java.util.HashSet<>(futures);
+            while(!pending.isEmpty()&&System.currentTimeMillis()<deadline){
+                // Iterate in mirror order so simultaneous replies retain the old tie-break.
                 for(Future<HostDb.Record> future:futures){
-                    if(!future.isDone())continue;
+                    if(!future.isDone()||!pending.remove(future))continue;
                     HostDb.Record record=future.get();
-                    if(record!=null){
+                    if(record!=null&&accepts.test(record)){
                         cancelOthers(futures,future);
                         return record;
                     }
                 }
-                Thread.sleep(20);
+                if(!pending.isEmpty())Thread.sleep(20);
             }
         }catch(Throwable ignored){}
         cancelOthers(futures,null);

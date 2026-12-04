@@ -39,10 +39,27 @@ final class HostSettings {
     /** Integer tags keep our rows distinguishable from host rows without string compares. */
     private static final int MARKER=0x55_4D_01;
     private static final int MARKER_BASE=0x55_4D_10;
-    private static final String[] KEYS={"enabled","startup_toast","splash","shake","mask","mine","vip_popup","local_vip","sound_effects","coins","mine_pull_coins","auto_sign","yuanbao","search_ads",
-            "sign_promo","earning_promo","minibar_promo","player_ads","home_promo","audio_ads","recognize_ads","car_ads","home_search_hint","home_coin_badge","home_extra_tabs"};
-    private static final String[] LABELS={"U 音总开关","显示启动 toast","跳过开屏广告","禁止广告摇一摇","隐藏广告蒙层","净化我的页广告","去除开通会员弹窗","解锁本地会员","解锁本地音效","去除金币与领现金入口","屏蔽我的页下拉金币入口","自动签到与领奖","关闭元宝入口","去除搜索页广告",
-            "拦截签到福利弹窗","拦截赚会员引导","隐藏迷你播放器音效推广","拦截播放器广告","隐藏首页运营推广","拦截电台与长音频广告","拦截听歌识曲广告","拦截车载推广弹窗","隐藏首页搜索推荐词","隐藏金币红点","隐藏首页金币、AI 作歌与刷歌标签"};
+    private record Row(String key,String title) {}
+    private record Group(String title,Row... rows) {}
+    private static final Group[] GROUPS={
+            new Group("通用",new Row("enabled","U 音总开关"),new Row("startup_toast","显示启动提示")),
+            new Group("播放与设备",new Row("cast_sync","同步设备投放播放状态"),new Row("sound_effects","解锁本地音效")),
+            new Group("广告与推广",new Row("splash","跳过开屏广告"),new Row("shake","禁止广告摇一摇"),
+                    new Row("mask","隐藏广告蒙层"),new Row("player_ads","拦截播放器广告"),
+                    new Row("minibar_promo","隐藏迷你播放器音效推广"),new Row("home_promo","隐藏首页运营推广"),
+                    new Row("mine","净化我的页广告"),new Row("search_ads","去除搜索页广告"),
+                    new Row("audio_ads","拦截电台与长音频广告"),new Row("recognize_ads","拦截听歌识曲广告"),
+                    new Row("car_ads","拦截车载推广弹窗")),
+            new Group("界面与入口",new Row("home_search_hint","隐藏首页搜索推荐词"),
+                    new Row("home_extra_tabs","隐藏首页金币、AI 作歌与刷歌标签"),new Row("home_coin_badge","隐藏首页金币红点"),
+                    new Row("coins","去除金币与领现金入口"),new Row("mine_pull_coins","屏蔽我的页下拉金币入口"),
+                    new Row("yuanbao","关闭元宝入口")),
+            new Group("会员与签到",new Row("local_vip","解锁本地会员"),new Row("vip_popup","去除开通会员弹窗"),
+                    new Row("earning_promo","拦截赚会员引导"),new Row("sign_promo","拦截签到福利弹窗"),
+                    new Row("auto_sign","自动签到与领奖"))
+    };
+    private Method setSubtitle;
+    private int groupHeaderType=-1,groupFooterType=-1,groupSpacerType=-1;
     private final Entry module;
     private HostDb.Record record;
     private HostValidator validator;
@@ -90,6 +107,13 @@ final class HostSettings {
         settingSetSwitch=settingClass.getMethod("setOnSwitchListener",switcherClass);
         settingSetSwitchOn=settingClass.getMethod("setSwitchOn",boolean.class);
         setSwitchOn=settingClass.getMethod("setSwitchOn",boolean.class);
+        try{setSubtitle=settingClass.getMethod("setSubTitleBelowText",String.class);}
+        catch(NoSuchMethodException ignored){}
+        try{
+            groupHeaderType=settingClass.getField("TYPE_GRUOP_BLANK_HEADER").getInt(null);
+            groupFooterType=settingClass.getField("TYPE_GROUP_BLANK_FOOTER").getInt(null);
+            groupSpacerType=settingClass.getField("TYPE_BLANK").getInt(null);
+        }catch(ReflectiveOperationException ignored){}
         builderTitle=builderClass.getMethod("title",String.class);
         builderType=builderClass.getMethod("type",int.class);
         builderTag=builderClass.getMethod("tag",Object.class);
@@ -355,65 +379,76 @@ final class HostSettings {
         return provider;
     }
 
-    /** The settings page rows, each wrapped in its own host carrier. */
+    /** Builds the same title, header, rows and footer sequence as the host settings page. */
     private List<Object> moduleProviders(Context ctx,Object host)throws Exception{
         List<Object> providers=new ArrayList<>();
         SharedPreferences prefs=module.preferences(ctx);
-        for(int i=0;i<KEYS.length;i++){
-            final String key=KEYS[i];
-            Object provider=carrierClass.getConstructor(Context.class,eventClass,String.class)
-                    .newInstance(ctx,host,LABELS[i]);
-            Object setting=providerGetSetting.invoke(provider);
-            settingSetType.invoke(setting,0);                   // TYPE_SWITCH
-            settingSetTag.invoke(setting,MARKER_BASE+i);
-            final Object[] self=new Object[1];
-            Object listener=Proxy.newProxyInstance(switcherClass.getClassLoader(),new Class<?>[]{switcherClass},
-                    (proxy,m,args)->{
-                        switch(m.getName()){
-                            case "isSwitchOn":return prefs.getBoolean(key,true);
-                            case "onSwitchStatusChange":
-                                prefs.edit().putBoolean(key,(Boolean)args[0]).apply();
-                                module.settingChanged();return null;
-                            case "hashCode":return System.identityHashCode(proxy);
-                            case "equals":return proxy==args[0];
-                            case "toString":return "U音 "+key;
-                            default:throw new UnsupportedOperationException(m.toString());
-                        }
-                    });
-            settingSetSwitch.invoke(setting,listener);
-            settingSetSwitchOn.invoke(setting,prefs.getBoolean(key,true));
-            providers.add(provider);
-        }
-        // Read-only status rows. type=3 renders as a plain section in both adapters and
-        // needs no listener, so it cannot trip the Builder assertions.
         JSONObject report=new JSONObject(module.diagnostics());
-        for(int i=1;i<KEYS.length;i++){
-            JSONObject stat=report.optJSONObject(KEYS[i]);
-            if(stat==null)continue;
-            String status=StatusText.format(KEYS[i],stat.optInt("installed"),stat.optInt("expected"),
-                    prefs.getBoolean("enabled",true)&&prefs.getBoolean(KEYS[i],true),stat.optLong("hits"),
-                    report.optString("dailySignResult","未执行"),report.optInt("dailySignStreak"));
-            Object provider=carrierClass.getConstructor(Context.class,eventClass,String.class)
-                    .newInstance(ctx,host,LABELS[i]+" · "+status);
-            Object setting=providerGetSetting.invoke(provider);
-            settingSetTag.invoke(setting,MARKER_BASE+0x100+i);
-            providers.add(provider);
-        }
-        JSONObject signs=report.optJSONObject("signTasks");
-        if(signs!=null){
-            int slot=0;
-            for(java.util.Iterator<String> it=signs.keys();it.hasNext();){
-            String name=it.next();
-            String value=prefs.getBoolean("enabled",true)&&prefs.getBoolean("auto_sign",true)
-                    ?signs.optString(name,"未执行"):"未启用";
-            Object provider=carrierClass.getConstructor(Context.class,eventClass,String.class)
-                    .newInstance(ctx,host,name+" · "+value);
-            Object setting=providerGetSetting.invoke(provider);
-            settingSetTag.invoke(setting,MARKER_BASE+0x200+(slot++));
-            providers.add(provider);
+        Constructor<?> carrier=carrierClass.getConstructor(Context.class,eventClass,String.class);
+        for(Group group:GROUPS){
+            appendRow(providers,carrier,ctx,host,group.title(),3);
+            appendRow(providers,carrier,ctx,host,"",groupHeaderType);
+            for(Row row:group.rows()){
+                String status=status(row.key(),prefs,report);
+                Object setting=appendRow(providers,carrier,ctx,host,row.title(),0);
+                if(setSubtitle!=null&&status!=null)setSubtitle.invoke(setting,status);
+                attachSwitch(setting,row.key(),prefs);
+                if(setSubtitle==null&&status!=null)appendRow(providers,carrier,ctx,host,status,3);
+                if("auto_sign".equals(row.key())){
+                    JSONObject tasks=report.optJSONObject("signTasks");
+                    if(tasks==null)continue;
+                    boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(row.key(),true);
+                    for(java.util.Iterator<String> it=tasks.keys();it.hasNext();){
+                        String name=it.next();
+                        String value=enabled?tasks.optString(name,"未执行"):"未启用";
+                        appendRow(providers,carrier,ctx,host,name+" · "+value,3);
+                    }
+                }
             }
+            appendRow(providers,carrier,ctx,host,"",groupFooterType);
+            appendRow(providers,carrier,ctx,host,"",groupSpacerType);
         }
         return providers;
+    }
+
+    private Object appendRow(List<Object> providers,Constructor<?> carrier,Context ctx,Object host,
+                             String title,int type)throws Exception{
+        if(type<0)return null;
+        Object provider=carrier.newInstance(ctx,host,title);
+        Object setting=providerGetSetting.invoke(provider);
+        settingSetType.invoke(setting,type);
+        settingSetTag.invoke(setting,MARKER_BASE+providers.size());
+        providers.add(provider);
+        return setting;
+    }
+
+    private String status(String key,SharedPreferences prefs,JSONObject report){
+        JSONObject stat=report.optJSONObject(key);
+        if(stat==null)return null;
+        boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(key,true);
+        if("cast_sync".equals(key))return !enabled?"未启用":
+                "compatible".equals(stat.optString("status"))?"宿主适配就绪":"当前版本未适配";
+        return StatusText.format(key,stat.optInt("installed"),stat.optInt("expected"),enabled,stat.optLong("hits"),
+                report.optString("dailySignResult","未执行"),report.optInt("dailySignStreak"));
+    }
+
+    private void attachSwitch(Object setting,String key,SharedPreferences prefs)throws Exception{
+        Object listener=Proxy.newProxyInstance(switcherClass.getClassLoader(),new Class<?>[]{switcherClass},
+                (proxy,m,args)->{
+                    switch(m.getName()){
+                        case "isSwitchOn":return prefs.getBoolean(key,true);
+                        case "onSwitchStatusChange":
+                            prefs.edit().putBoolean(key,(Boolean)args[0]).apply();
+                            if("cast_sync".equals(key)||"enabled".equals(key))module.updateCastPreference();
+                            module.settingChanged();return null;
+                        case "hashCode":return System.identityHashCode(proxy);
+                        case "equals":return proxy==args[0];
+                        case "toString":return "U音 "+key;
+                        default:throw new UnsupportedOperationException(m.toString());
+                    }
+                });
+        settingSetSwitch.invoke(setting,listener);
+        settingSetSwitchOn.invoke(setting,prefs.getBoolean(key,true));
     }
 
     private Object builder(Context ctx,String title,int type,Object tag,View.OnClickListener click)throws Exception{

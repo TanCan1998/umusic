@@ -53,6 +53,19 @@ MARKERS = [
 
 PLAYER_PACKAGE = 'com/tencent/qqmusic/business/playernew/view/playersong/'
 PLAYER_QUEUE_MARKERS = ('add event  =', 'GuidePopManager')
+CAST_PLAYLIST = 'com/tencent/qqmusicplayerprocess/audio/playlist/'
+CAST_SONG = 'Lcom/tencent/qqmusicplayerprocess/songinfo/SongInfo;'
+CAST_SERVICE = 'com/tencent/qqmusicplayerprocess/qqmusicdlna/IQPlayService'
+CAST_UPNP = 'com/tencent/qqmusicplayerprocess/qqmusicdlna/LibUpnp'
+CAST_DEVICE = 'Lcom/tencent/qqmusicplayerprocess/qqmusicdlna/LibUpnpDevice;'
+CAST_RESUME_MARKERS = {'[resumeLogicForQplay] bRet = ': 'cast.resume',
+                       'play() >>> SEND PLAY COMMAND!': 'cast.play',
+                       'pause() >>> SEND PAUSE COMMAND!': 'cast.pause'}
+CAST_MARKERS = {
+    'intentReceiverOnReceiveWithAudioManagerForQplay---1': 'cast.event',
+    'DLNA TEST play state change,old:': 'cast.state',
+    'TRANSPORTSTATE_FROM_DMR': 'cast.progress',
+}
 WORKERS = 16
 
 
@@ -412,6 +425,72 @@ class Dex:
             f'{dotted_event}#{show_flags.pop()}()',
         )
 
+    def cast_target(self, index, code_off, owner, name, role):
+        """Match the playlist implementations and their actual calls, excluding event senders."""
+        ret, params = self.signature(index)
+        expected = {
+            'cast.event': ('Z', ('Landroid/content/Intent;',)),
+            'cast.state': ('V', ('I',)),
+            'cast.progress': ('J', ()),
+        }
+        if (ret, params) != expected[role]:
+            return None
+        prefix = owner.replace('/', '.')
+        target = f'{prefix}#{name}(' + {'cast.event': 'android.content.Intent', 'cast.state': 'int'}.get(role, '') + ')'
+        if role == 'cast.state':
+            return (target,)
+        calls = set()
+        for instruction in self.instructions(code_off):
+            if instruction[0] & 0xff not in (0x6e, 0x6f, 0x70, 0x71, 0x72, 0x74, 0x75, 0x76, 0x77, 0x78):
+                continue
+            ref = instruction[1]
+            called_owner, called_name = self.owner_of(ref)
+            calls.add((called_owner, called_name, *self.signature(ref)))
+        if role == 'cast.progress':
+            if (CAST_SERVICE, 'isCurRendererNotPCMMode', 'Z', ()) not in calls:
+                return None
+            return (target,)
+        current = {n for o, n, r, p in calls if o == owner and r == CAST_SONG and not p}
+        song_ids = {n for o, n, r, p in calls if o == CAST_SONG[1:-1] and r == 'J' and not p}
+        # SongInfo also exposes length. The QPlay track command takes the real song ID.
+        if len(song_ids) > 1:
+            song_ids = self.cast_queue_song_ids(code_off)
+        if len(current) != 1 or len(song_ids) != 1:
+            return None
+        return (target, f'{prefix}#{current.pop()}()',
+                f"{CAST_SONG[1:-1].replace('/', '.')}#{song_ids.pop()}()")
+
+    def cast_queue_song_ids(self, code_off):
+        """Find the SongInfo long passed directly to the QPlay track-number command."""
+        song_ids = set()
+        previous = []
+        for instruction in self.instructions(code_off):
+            opcode = instruction[0] & 0xff
+            if opcode in (0x72, 0x78) and len(previous) == 2:
+                if self.owner_of(instruction[1]) == (CAST_SERVICE, 'sendMsgSetTrackNum'):
+                    call, move = previous
+                    if call[0] & 0xff in (0x6e, 0x74) and move[0] & 0xff == 0x0b:
+                        owner, name = self.owner_of(call[1])
+                        if owner == CAST_SONG[1:-1] and self.signature(call[1]) == ('J', ()):
+                            song_ids.add(name)
+            previous = [*previous[-1:], instruction]
+        return song_ids
+
+    def cast_resume_target(self, index, code_off, owner, name, role, access):
+        ret, params = self.signature(index)
+        if role == 'cast.resume':
+            if access & 8 or not owner.startswith(CAST_PLAYLIST) or (ret, params) != ('V', ()):
+                return None
+            calls = {(self.owner_of(i[1]), self.signature(i[1])) for i in self.instructions(code_off)
+                     if i[0] & 0xff in (0x72, 0x78)}
+            callback = (f'L{CAST_SERVICE.rsplit("/", 1)[0]}/IQPlayActionCallback;',)
+            if ((CAST_SERVICE, 'play'), ('Z', callback)) not in calls:
+                return None
+            return (f'{owner.replace("/", ".")}#{name}()',)
+        if not access & 8 or owner != CAST_UPNP or (ret, params) != ('Z', (CAST_DEVICE,)):
+            return None
+        return (f'{owner.replace("/", ".")}#{name}({CAST_DEVICE[1:-1].replace("/", ".")})',)
+
     def scan(self, wanted):
         """Every (literal, owner, method) whose code mentions one of the wanted literals."""
         if not wanted:
@@ -452,6 +531,16 @@ class Dex:
                             tag_index = wanted.get(PLAYER_QUEUE_MARKERS[1])
                             if tag_index is not None:
                                 queue = self.player_queue(method_index, code_off, owner, name, tag_index)
+                        if literal in CAST_MARKERS:
+                            if access & 0x8 or not owner.startswith(CAST_PLAYLIST):
+                                continue
+                            queue = self.cast_target(method_index, code_off, owner, name, CAST_MARKERS[literal])
+                            if queue is None:
+                                continue
+                        if literal in CAST_RESUME_MARKERS:
+                            queue = self.cast_resume_target(method_index, code_off, owner, name, CAST_RESUME_MARKERS[literal], access)
+                            if queue is None:
+                                continue
                         hits.append((literal, owner, name, queue))
         return hits
 
@@ -662,6 +751,42 @@ def add_player_queue(record, hits, notes):
     })
 
 
+def add_cast_roles(record, hits, notes):
+    roles = {}
+    for marker, role in CAST_MARKERS.items():
+        candidates = {target for _, _, target in hits.get(marker, ()) if target}
+        if len(candidates) != 1:
+            notes.append(f'{role}: expected one matching method, found {len(candidates)}')
+            return
+        values = candidates.pop()
+        roles[role] = values[0]
+        if role == 'cast.event':
+            roles['cast.song'] = values[1]
+            roles['cast.song_id'] = values[2]
+    if len({value.split('#')[0] for role, value in roles.items() if role != 'cast.song_id'}) != 1:
+        notes.append('cast: playback methods did not resolve to the same playlist')
+        return
+    record['hooks'].update(roles)
+
+
+def add_cast_resume_roles(record, hits, notes):
+    roles = {}
+    for marker, role in CAST_RESUME_MARKERS.items():
+        candidates = {target[0] for _, _, target in hits.get(marker, ()) if target}
+        if len(candidates) != 1:
+            notes.append(f'{role}: expected one resume target, found {len(candidates)}')
+            return
+        roles[role] = candidates.pop()
+    record['hooks'].update(roles)
+
+
+def complete_record(record):
+    hooks = record.get('hooks', {})
+    roles = ('player.bottom.enqueue', 'player.bottom.type', 'player.bottom.show',
+             *CAST_MARKERS.values(), *CAST_RESUME_MARKERS.values(), 'cast.song', 'cast.song_id')
+    return all(hooks.get(role) for role in roles)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--force', action='store_true')
@@ -677,14 +802,16 @@ def main():
     known_names = set()
     for path in HOSTDB.glob('*.json') if HOSTDB.is_dir() else []:
         try:
-            known_names.add(json.loads(path.read_text()).get('versionName'))
+            record = json.loads(path.read_text())
+            if complete_record(record):
+                known_names.add(record.get('versionName'))
         except Exception:
             pass
     if info['version_name'] in known_names and not args.force:
         log('already recorded: %s (hostdb %s)' % (info['version_name'], ','.join(existing)))
         return 0
 
-    literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS)
+    literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS) + list(CAST_MARKERS) + list(CAST_RESUME_MARKERS)
     hits = records_for(info['url'], info['size'], STORE_URL, literals)
     # The manifest in this build is not plain binary XML (the first element is a provider,
     # not <manifest>), so versionCode cannot be read reliably. Records are keyed by
@@ -695,6 +822,8 @@ def main():
     roles = {role: hits.get(literal, []) for role, literal, _ in MARKERS}
     record = build_record(info['version_name'], roles, notes)
     add_player_queue(record, hits.get(PLAYER_QUEUE_MARKERS[0], []), notes)
+    add_cast_roles(record, hits, notes)
+    add_cast_resume_roles(record, hits, notes)
     record['version'] = info['version_name']
     record['apk'] = {'size': info['size'], 'md5': info['md5']}
 

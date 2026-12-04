@@ -44,8 +44,10 @@ public class Entry implements XposedInterface {
  public static final Prefs shared=new Prefs();
  public final Prefs prefs=shared;
  public android.content.SharedPreferences preferences(android.content.Context c){return prefs;}
- public String diagnostics(){return "{}";}
+ public String diagnostics(){return new org.json.JSONObject(Map.of("cast_sync",Map.of("status","compatible"),"signTasks",Map.of("普通日签","今日已签到"))).toString();}
  public void settingChanged(){}
+ public int castPreferenceUpdates=0;
+ public void updateCastPreference(){castPreferenceUpdates++;}
  public final Set<String> expected=new LinkedHashSet<>(),installed=new LinkedHashSet<>(),hits=new LinkedHashSet<>(),warnings=new LinkedHashSet<>(),notes=new LinkedHashSet<>();
  public void expected(String f){expected.add(f);}public void installed(String f){installed.add(f);}public void hit(String f){hits.add(f);}
  public void warning(String f,String t,Throwable e){warnings.add(t+":"+e.getClass().getSimpleName());}
@@ -57,7 +59,9 @@ source(MORE+'.settings.view.SettingView',f'''package {MORE}.settings.view; publi
 source(BASE+'.Setting',f'''package {BASE};
 import android.content.Context;import android.view.View;import {MORE}.settings.view.SettingView;
 public class Setting {{
- public int type;public String title;public Object tag;public boolean on;public View.OnClickListener click;public SettingView.d listener;
+ public static final int TYPE_GRUOP_BLANK_HEADER=8,TYPE_GROUP_BLANK_FOOTER=9,TYPE_BLANK=6;
+ public int type;public String title,subtitle;public Object tag;public boolean on;public View.OnClickListener click;public SettingView.d listener;
+ public void setSubTitleBelowText(String s){{subtitle=s;}}
  public static Builder builder(Context c){{return new Builder();}}
  public Object getTag(){{return tag;}}public String getTitleText(){{return title;}}public int getType(){{return type;}}public void setTitleText(String s){{title=s;}}public void setSwitchOn(boolean b){{on=b;}}
  public void setType(int v){{type=v;}}public void setTag(int v){{tag=Integer.valueOf(v);}}public void setOnClickListener(android.view.View.OnClickListener l){{click=l;}}public void setOnSwitchListener(SettingView.d l){{listener=l;}}public SettingView.d getOnSwitchListener(){{return listener;}}
@@ -132,22 +136,29 @@ public class NativeSettingsContractTest {{
   // --- settings page: switches plus diagnostics, also provider-backed
   android.os.Bundle mark=new android.os.Bundle();mark.putBoolean("umusic-settings",true);
   f page=new f(ctx,event,mark);List<Setting> pageRows=page.getSettings();
-  int switches=25;
-  check(pageRows.size()==switches,"marked page shows only module rows: "+pageRows.size());
-  // Module rows go first so they are visible without scrolling past the host's 40+ rows.
-  for(int i=0;i<switches;i++){{
-    check(pageRows.get(i).type==0,"switch row type at "+i);
-    check(pageRows.get(i).listener!=null,"switch row has a listener at "+i);
-    check(!(pageRows.get(i).tag instanceof String),"module rows use integer tags");
-  }}
+  var headers=pageRows.stream().filter(s->s.type==3&&!s.title.contains(" · ")).map(s->s.title).toList();
+  check(headers.equals(List.of("通用","播放与设备","广告与推广","界面与入口","会员与签到")),"native group headers: "+headers);
+  check(pageRows.stream().filter(s->s.type==8).count()==5,"native card headers");
+  check(pageRows.stream().filter(s->s.type==9).count()==5,"native card footers");
+  check(pageRows.stream().filter(s->s.type==6).count()==5,"native space between groups");
+  var switches=pageRows.stream().filter(s->s.type==0).toList();
+  check(switches.size()==26,"all options remain visible: "+switches.size());
+  check(pageRows.stream().map(s->s.tag).distinct().count()==pageRows.size(),"distinct host row tags");
+  for(Setting s:switches)check(s.listener!=null&&s.tag instanceof Integer,"switch contract: "+s.title);
+  Setting cast=switches.get(2);
+  check("同步设备投放播放状态".equals(cast.title)&&"宿主适配就绪".equals(cast.subtitle),"cast switch and inline status");
+  check(pageRows.stream().anyMatch(s->"普通日签 · 今日已签到".equals(s.title)),"sign task details remain visible");
   f plain=new f(ctx,event,new android.os.Bundle());
   check(plain.getSettings().size()==1,"unmarked host page stays untouched: "+plain.getSettings().size());
-  pageRows.get(0).listener.onSwitchStatusChange(false);
-  check(!pageRows.get(0).listener.isSwitchOn(),"toggled off");
+  Setting master=switches.get(0);
+  master.listener.onSwitchStatusChange(false);
+  cast.listener.onSwitchStatusChange(false);
+  check(!master.listener.isSwitchOn(),"master toggled off");
   check(Boolean.FALSE.equals(module.prefs.data.get("enabled")),"preference stored under the real key");
-  f rebuilt=new f(ctx,event,mark);
-  check(!rebuilt.getSettings().get(0).listener.isSwitchOn(),"preference survives a fresh package");
-  check(rebuilt.getSettings().size()==switches,"fresh page does not duplicate rows: "+rebuilt.getSettings().size());
+  check(Boolean.FALSE.equals(module.prefs.data.get("cast_sync"))&&module.castPreferenceUpdates==2,"playback process notified for both switches");
+  page.rebuildSetting();
+  check(!page.getSettings().stream().filter(s->s.type==0).findFirst().get().listener.isSwitchOn(),"preference survives a rebuild");
+  check(page.getSettings().size()==pageRows.size()&&page.getSettings().size()==47,"rebuild does not duplicate rows");
   // --- per-hook isolation: one failing hook must not discard the integration
   Entry.failId="umusic-settings-title";Entry.hooks.clear();
   module.warnings.clear();module.installed.clear();

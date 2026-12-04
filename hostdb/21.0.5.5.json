@@ -12,6 +12,14 @@
     "splash.gate": "com.tencent.qqmusic.business.ad.splash.f#a",
     "player.bottom.enqueue": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.y#d7(com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent)",
     "player.bottom.type": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#d()",
-    "player.bottom.show": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#h()"
+    "player.bottom.show": "com.tencent.qqmusic.business.playernew.view.playersong.guidepop.GuidePopEvent#h()",
+    "cast.event": "com.tencent.qqmusicplayerprocess.audio.playlist.w#s4(android.content.Intent)",
+    "cast.song": "com.tencent.qqmusicplayerprocess.audio.playlist.w#p3()",
+    "cast.song_id": "com.tencent.qqmusicplayerprocess.songinfo.SongInfo#I2()",
+    "cast.state": "com.tencent.qqmusicplayerprocess.audio.playlist.w#x6(int)",
+    "cast.progress": "com.tencent.qqmusicplayerprocess.audio.playlist.w#k2()",
+    "cast.resume": "com.tencent.qqmusicplayerprocess.audio.playlist.w$b#run()",
+    "cast.play": "com.tencent.qqmusicplayerprocess.qqmusicdlna.LibUpnp#play(com.tencent.qqmusicplayerprocess.qqmusicdlna.LibUpnpDevice)",
+    "cast.pause": "com.tencent.qqmusicplayerprocess.qqmusicdlna.LibUpnp#pause(com.tencent.qqmusicplayerprocess.qqmusicdlna.LibUpnpDevice)"
   }
 }
