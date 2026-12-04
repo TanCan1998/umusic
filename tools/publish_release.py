@@ -48,7 +48,7 @@ class Repo:
         self.token = token
 
     def call(self, path, data=None, method='GET', absolute=None, raw=False):
-        url = (absolute or API) + ('' if absolute else '/repos/' + self.slug) + path
+        url = (absolute or API) + '/repos/' + self.slug + path
         if isinstance(data, bytes):
             body = data
         elif data is None:

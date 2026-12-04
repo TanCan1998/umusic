@@ -18,7 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SUMMARY = 'QQ音乐净化：广告整理、本地会员与音效、自动签到与领奖、元宝开关。'
 
 # Sections a distribution README keeps, in the order they appear in the source.
-KEEP = ('已实测宿主版本', '安装与使用', '隐私与源码范围', '开源协议与致谢')
+KEEP = ('宿主适配与验证', '安装与使用', '隐私与源码范围', '开源协议与致谢')
 
 
 def section(text, title):
