@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "versionName": "21.0.6.8",
+  "source": "generated",
+  "verified": false,
+  "createdAt": 0,
+  "hooks": {},
+  "version": "21.0.6.8",
+  "apk": {
+    "size": 213115764,
+    "md5": "11071471FD039049E233EC25F126B4D4"
+  }
+}
