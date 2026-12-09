@@ -287,9 +287,9 @@ def read_dex(url, entry, referer):
     raw = ranged(url, start, start + csize - 1, referer)
     if len(raw) != csize:
         raise ValueError('%s: short read %d/%d' % (name, len(raw), csize))
-    if method != 8:
+    if method not in (0, 8):
         raise ValueError('%s: unexpected compression %d' % (name, method))
-    data = zlib.decompress(raw, -15)
+    data = raw if method == 0 else zlib.decompress(raw, -15)
     if not data.startswith(b'dex\n'):
         raise ValueError('%s: not a dex (got %r)' % (name, data[:8]))
     if len(data) != usize:
@@ -700,6 +700,8 @@ def records_for(apk_url, apk_size, referer, literals):
 
     for message in failures:
         log('warning: %s' % message)
+    if not entries or failures:
+        raise ValueError(f"incomplete DEX scan: {len(failures)} failures in {len(entries)} entries")
     return results
 
 
@@ -833,6 +835,8 @@ def main():
     for note in notes:
         log('  note: %s' % note)
 
+    if not record["hooks"]:
+        raise ValueError("no hook points resolved; refusing to publish an empty record")
     CACHE.mkdir(parents=True, exist_ok=True)
     out = CACHE / ('%s.json' % info['version_name'])
     out.write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
