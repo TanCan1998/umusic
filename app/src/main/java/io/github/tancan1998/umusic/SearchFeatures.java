@@ -10,24 +10,39 @@ final class SearchFeatures {
     private static final String BASE="com.tencent.qqmusic.fragment.SearchBaseListFragmentNew";
     private static final String BANNER="com.tencent.qqmusic.business.ad.search.banner.k";
     private static final String EASTER="com.tencent.qqmusic.business.ad.search.b";
+
+    /**
+     * The AI entrance is hidden by turning its view off, never by skipping the method that
+     * creates it.
+     *
+     * <p>The obfuscated name neither survives releases nor keeps its meaning. On 20.9.8.8
+     * {@code U4()} wires the search box — IME options, text watchers, paste listener — and
+     * the entrance is built in {@code P4()}; on 21.0.5.8 the two swapped roles. Returning
+     * early at the older name therefore removed the entire search input on that build, which
+     * is issue #3. Both names are hooked and both only proceed then hide, so a build where
+     * the mapping moved still gets a working search box and, at worst, one visible button.
+     */
+    private static final String[] YUANBAO_NAMES={"U4","P4"};
+
     static void install(Entry m,ClassLoader cl){
-        // U4 creates the entry and is what actually shows it: it sets C0 visible and wires
-        // its click listener. Skipping it leaves the button unbound and hidden, which is what
-        // "close the yuanbao entry" means.
-        UiFeatures.registerRecorded("search.yuanbao","yuanbao",ONLINE,"U4",void.class,c->{
-            if(!m.enabled("yuanbao"))return c.proceed();
-            m.entered("yuanbao");hideAi(c.getThisObject());UiFeatures.invoke(c.getThisObject(),"I4");m.hit("yuanbao");return null;
-        });
-        // E5 paints the AI assistant logo above the search box; skipping it keeps the PAG
-        // animation from ever being started.
-        UiFeatures.registerRecorded("search.ai_logo","search_ads",ONLINE,"E5",void.class,c->{
-            if(!m.enabled("yuanbao"))return c.proceed();
-            m.entered("yuanbao");hideAi(c.getThisObject());m.hit("yuanbao");return null;
+        for(String name:YUANBAO_NAMES){
+            UiFeatures.registerRecorded("search.yuanbao","yuanbao",ONLINE,name,void.class,c->{
+                Object page=c.getThisObject();
+                Object result=c.proceed();
+                if(m.enabled("yuanbao")){m.entered("yuanbao");hideEntrance(page);m.hit("yuanbao");}
+                return result;
+            });
+        }
+        // E5 paints the assistant logo above the search box. PAG animation only starts once
+        // the original body has run, so the hook lets it through and hides the view after.
+        // The older build declares E5()V for unrelated feedback layout work; the boolean in
+        // the signature already keeps that method from matching.
+        UiFeatures.registerRecorded("search.ai_logo","yuanbao",ONLINE,"E5",void.class,c->{
+            Object page=c.getThisObject();
+            Object result=c.proceed();
+            if(m.enabled("yuanbao")){m.entered("yuanbao");hideLogo(page);m.hit("yuanbao");}
+            return result;
         },"boolean");
-        // Kept for hosts where the entry is bound here instead.
-        UiFeatures.register("yuanbao",ONLINE,"P4",void.class,c->{
-            Object result=c.proceed();hideAi(c.getThisObject());return result;
-        });
         // The hot-word page shows its ad from i1(boolean); that is the call to skip. Older
         // builds routed the same decision through j1, so both shapes are attempted and the
         // first that exists wins.
@@ -72,8 +87,14 @@ final class SearchFeatures {
             for(java.lang.reflect.Constructor<?> ctor:type.getDeclaredConstructors())m.deoptimize(ctor);
         }catch(Throwable t){m.warning("search_ads",owner+" caller deopt",t);}
     }
-    private static void hideAi(Object page)throws Throwable{
-        UiFeatures.hide(UiFeatures.field(page,"C0"),"yuanbao");
-        UiFeatures.hide(UiFeatures.field(page,"E0"),"yuanbao");
+
+    /** Hides the assistant button both host builds build into {@code C0}. */
+    private static void hideEntrance(Object page){
+        try{Object view=UiFeatures.field(page,"C0");if(view!=null)UiFeatures.hide(view,"yuanbao");}catch(Throwable ignored){}
+    }
+
+    /** Hides the PAG logo both assistant builds paint into {@code E0}. */
+    private static void hideLogo(Object page){
+        try{Object view=UiFeatures.field(page,"E0");if(view!=null)UiFeatures.hide(view,"yuanbao");}catch(Throwable ignored){}
     }
 }
