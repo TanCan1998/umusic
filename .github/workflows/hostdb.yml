@@ -55,6 +55,7 @@ jobs:
       - name: Extract hook points
         if: steps.detect.outputs.known == 'false' || inputs.force
         env:
+          VERSION: ${{ steps.detect.outputs.version }}
           UMUSIC_CACHE: ${{ runner.temp }}/hostdb-cache
         run: |
           set -euo pipefail
@@ -63,7 +64,9 @@ jobs:
             exit 1
           }
           tail -20 /tmp/extract.txt
-          cp "$UMUSIC_CACHE"/*.json hostdb/ 2>/dev/null || true
+          test -n "$VERSION"
+          PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import complete_record; r=json.load(open(sys.argv[1])); sys.exit(not (r.get("versionName")==sys.argv[2] and complete_record(r)))' "$UMUSIC_CACHE/$VERSION.json" "$VERSION"
+          cp -- "$UMUSIC_CACHE/$VERSION.json" "hostdb/$VERSION.json"
 
       - name: Record the build
         if: steps.detect.outputs.known == 'false' || inputs.force
