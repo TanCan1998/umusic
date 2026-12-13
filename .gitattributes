@@ -4,3 +4,6 @@
 *.py diff=python
 
 *.png binary
+
+# Build, release, and test tooling.
+/tools/** linguist-detectable=false
