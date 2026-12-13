@@ -1,5 +1,10 @@
 # U 音
 
+[![Android CI](https://github.com/TanCan1998/umusic/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TanCan1998/umusic/actions/workflows/build.yml)
+[![Host database](https://github.com/TanCan1998/umusic/actions/workflows/hostdb.yml/badge.svg?branch=main)](https://github.com/TanCan1998/umusic/actions/workflows/hostdb.yml)
+[![Latest release](https://img.shields.io/github/v/release/TanCan1998/umusic?style=flat-square&logo=github)](https://github.com/TanCan1998/umusic/releases/latest)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+
 当前版本 **1.13**，内部版本码 24。补齐元宝屏蔽，修复播放页底部轮播广告与本地音效兼容，新增更多页小红点屏蔽。
 
 **AI 生成项目**：本项目主要代码、文档、测试及构建配置由 AI（OpenAI ChatGPT / Codex，通过 Minis）生成并迭代，由项目维护者提出需求、审核并提供实测反馈。AI 生成不代表已经过完整人工安全审计。

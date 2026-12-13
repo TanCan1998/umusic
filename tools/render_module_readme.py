@@ -37,11 +37,16 @@ def render():
         if line.startswith('## '):
             break
         stripped = line.strip()
-        if stripped and not stripped.startswith('**AI'):
+        if stripped and not stripped.startswith(('**AI', '[![')):
             intro = stripped
             break
 
-    out = ['# U 音', '', intro, '']
+    out = [
+        '# U 音', '',
+        '[![Latest release](https://img.shields.io/github/v/release/TanCan1998/io.github.tancan1998.umusic?style=flat-square&logo=github)](https://github.com/TanCan1998/io.github.tancan1998.umusic/releases/latest)',
+        '[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)',
+        '', intro, '',
+    ]
     out.append('QQ 音乐净化模块，使用现代 libxposed API 102。'
                '入口为「我的」→ 右上角更多 →「U 音设置」。')
     out.append('')
