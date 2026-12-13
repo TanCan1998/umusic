@@ -1,7 +1,6 @@
 package io.github.tancan1998.umusic;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,12 +33,6 @@ final class HostResolver {
      * folding it into the reported duration would make the number lie to the user.
      */
     static final long MEASURE_SCAN_DELAY_MS=Long.getLong("umusic.measure.scanDelayMs",0L);
-    private static final String PREFS="umusic-host-adapt";
-    /** Separate flags: telling the user a scan is running must not suppress the result. */
-    private static final String KEY_NOTIFIED_PENDING="notified-pending";
-    private static final String KEY_NOTIFIED_DONE="notified-done";
-
-    private final Context context;
     private final HostDb db;
     private final int versionCode;
     private final String versionName;
@@ -48,7 +41,6 @@ final class HostResolver {
     private final ExecutorService pool;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final AtomicBoolean resolving=new AtomicBoolean();
-    private final SharedPreferences prefs;
     private volatile HostDb.Record current;
     private volatile String state="idle";
     private volatile long lastElapsedMs=-1;
@@ -61,15 +53,13 @@ final class HostResolver {
     /** Called on the main thread once a record has been resolved and stored. */
     volatile Runnable onResolved;
 
-    HostResolver(Context context,HostDb db,int versionCode,String versionName,
+    HostResolver(HostDb db,int versionCode,String versionName,
                  HostValidator validator,HostScanner scanner){
-        this.context=context;
         this.db=db;
         this.versionCode=versionCode;
         this.versionName=versionName;
         this.validator=validator;
         this.scanner=scanner;
-        this.prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         // One worker for network probes; the scanner manages its own bounded pool so the two
         // never compete for the same threads.
         // Two threads: the task that drives a resolution blocks while waiting for the
@@ -116,7 +106,6 @@ final class HostResolver {
                 recorded=true;
                 lastElapsedMs=Math.max(0,(System.nanoTime()-start)/1_000_000L);
                 lastSource="stored";
-                announceDone(stored,lastElapsedMs);
             }
         }
         return current;
@@ -140,8 +129,7 @@ final class HostResolver {
      * Ensures a record exists, starting background work when needed.
      *
      * <p>{@code allowScan} is false on the cold-start path: the splash gate must never pay for
-     * a class scan. In that case only the store and the published database are consulted, and
-     * the user is told once that an adaptation is running.
+     * a class scan. In that case only the store and the published database are consulted.
      */
     void ensure(boolean allowScan){
         ensure(allowScan, false);
@@ -155,7 +143,6 @@ final class HostResolver {
         if(!resolving.compareAndSet(false,true)){state="busy";return;}
         state="started";
         long started=System.currentTimeMillis();
-        announceIfNeeded();
         pool.execute(()->resolve(allowScan&&!hasTrustedRecord,started));
     }
 
@@ -210,7 +197,10 @@ final class HostResolver {
             HostDb.Record fromRemote=null;
             if(!allowScan){
                 // Cold start: only the published database, never a scan.
-                fromRemote=new HostDbRemote(pool).fetch(versionCode,versionName,null);
+                HostDb.Record before=peek();
+                fromRemote=new HostDbRemote(pool).fetch(versionCode,versionName,null,
+                        candidate->validate(candidate) && (before==null || candidate.extractionRevision>before.extractionRevision
+                                || !before.hooks.keySet().containsAll(candidate.hooks.keySet())));
                 state="remote:"+(fromRemote==null?"null":"ok");
                 if(fromRemote!=null&&validate(fromRemote))adopt(fromRemote,started);
                 return;
@@ -304,10 +294,10 @@ final class HostResolver {
         }
         db.put(record);
         db.prune(versionCode);
-        current=record;
+        HostDb.Record stored=db.find(versionCode);
+        current=stored!=null && validate(stored) ? stored : record;
         long elapsed=System.currentTimeMillis()-started;
         if(BuildConfig.DEBUG)Log.i(TAG,"adapted "+versionCode+" in "+elapsed+"ms from "+record.source);
-        announceDone(record,elapsed);
         Runnable notify=onResolved;
         if(notify!=null)main.post(notify);
     }
@@ -332,31 +322,6 @@ final class HostResolver {
             if(validator.resolve(entry.getKey(),target.owner)==null)return false;
         }
         return !record.hooks.isEmpty()&&(!checked||true);
-    }
-
-    /**
-     * Tells the user once that adaptation is running in the background.
-     *
-     * <p>Fired whenever a resolution actually starts from a cold store, whichever path
-     * triggered it: at that moment the module is working and the user would otherwise see
-     * the feature silently missing.
-     */
-    private void announceIfNeeded(){
-        if(prefs.getBoolean(KEY_NOTIFIED_PENDING,false))return;
-        main.post(()->{
-            try{android.widget.Toast.makeText(context,"U 音后台自动适配中",android.widget.Toast.LENGTH_SHORT).show();}
-            catch(Throwable ignored){}
-        });
-        prefs.edit().putBoolean(KEY_NOTIFIED_PENDING,true).apply();
-    }
-
-    private void announceDone(HostDb.Record record,long elapsed){
-        if(prefs.getBoolean(KEY_NOTIFIED_DONE,false))return;   // one result notice per device
-        main.post(()->{
-            try{android.widget.Toast.makeText(context,"U 音适配完成，耗时 "+elapsed+" ms",android.widget.Toast.LENGTH_SHORT).show();}
-            catch(Throwable ignored){}
-        });
-        prefs.edit().putBoolean(KEY_NOTIFIED_DONE,true).apply();
     }
 
     /** Short status for the diagnostics panel; not used for control flow. */

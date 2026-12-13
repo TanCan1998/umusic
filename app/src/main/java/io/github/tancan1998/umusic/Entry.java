@@ -23,19 +23,8 @@ public final class Entry extends XposedModule {
     private volatile SharedPreferences prefs;
     private final Map<String,Stat> stats=new LinkedHashMap<>();
     private long lastWrite;
-    private final java.util.concurrent.atomic.AtomicBoolean startupNoticeHandled = new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile boolean toastShown;
-    private volatile boolean startupComplete;
     private final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
     private android.os.Handler writer;
-    private synchronized boolean hasBusinessHooks() {
-        for (Map.Entry<String, Stat> feature : stats.entrySet()) {
-            if (!UiFeatures.VISIBILITY_LISTENER.equals(feature.getKey()) && feature.getValue().installed > 0) {
-                return true;
-            }
-        }
-        return false;
-    }
     private static final class Stat {
         int installed,expected; long entered,hits; String error="";
     }
@@ -52,10 +41,12 @@ public final class Entry extends XposedModule {
         try {
             try{
                 Method resume=android.app.Instrumentation.class.getDeclaredMethod("callActivityOnResume",android.app.Activity.class);
-                hook(resume).setId("umusic-toast-resume").intercept(new XposedInterface.Hooker(){
-                    public Object intercept(XposedInterface.Chain c)throws Throwable{Object result=c.proceed();showToast((android.app.Activity)c.getArg(0));return result;}
+                hook(resume).setId("umusic-sign-resume").intercept(c->{
+                    Object result=c.proceed();
+                    if(!lifecycleRegistered.get())DailySign.maybe(((android.app.Activity)c.getArg(0)).getApplicationContext());
+                    return result;
                 });deoptimize(resume);
-            }catch(Throwable t){Log.w(TAG,"toast fallback unavailable",t);}
+            }catch(Throwable t){Log.w(TAG,"resume fallback unavailable",t);}
             Method attach=Application.class.getDeclaredMethod("attach",Context.class);
             hook(attach).setId("umusic-context").intercept(new XposedInterface.Hooker(){
                 @Override public Object intercept(XposedInterface.Chain c) throws Throwable {
@@ -64,7 +55,7 @@ public final class Entry extends XposedModule {
                     try{
                         context=(Context)c.getArg(0);
                         prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
-                        registerToast((Application)c.getThisObject());
+                        registerLifecycle((Application)c.getThisObject());
                         flush(true);
                     }catch(Throwable t){Log.w(TAG,"context capture failed",t);}
                     return result;
@@ -72,7 +63,7 @@ public final class Entry extends XposedModule {
             });
             try {
                 Object app=Class.forName("android.app.ActivityThread").getDeclaredMethod("currentApplication").invoke(null);
-                if(app instanceof Application){context=(Context)app;registerToast((Application)app);}
+                if(app instanceof Application){context=(Context)app;registerLifecycle((Application)app);}
             } catch(Throwable ignored) {}
             if(context!=null)prefs=context.getSharedPreferences("umusic-purify",Context.MODE_PRIVATE);
             // Hooks capture their feature state immediately; only the storage-backed parts
@@ -84,7 +75,6 @@ public final class Entry extends XposedModule {
             if(ready)startHostResolution();
             else scheduleResolverInit(context);
         }catch(Throwable t){Log.e(TAG,"module initialization failed",t);}
-        finally { startupComplete = true; }
     }
     private void startCastProcess(){
         Thread worker=new Thread(()->{
@@ -149,9 +139,10 @@ public final class Entry extends XposedModule {
     /** Registers every feature, then persists whatever the hooks resolved. */
     private void installAll(ClassLoader cl){
         install(cl);
-        MembershipFeatures.install(this,cl);
+        MembershipFeatures.install(this,cl,soundRole(hostRecord,"sound.rights_async"),soundRole(hostRecord,"sound.rights_sync"));
         UiFeatures.install(this,cl);
         SearchFeatures.install(this,cl);
+        OptionalFeatures.install(this);
         AdFeatures.install(this,cl);
         DailySign.install(this,cl);
         flushHooks();
@@ -200,7 +191,7 @@ public final class Entry extends XposedModule {
         Class<?> provider=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingProvider",false,loader);
         Class<?> event=Class.forName("com.tencent.qqmusic.fragment.morefeatures.settings.base.SettingEvent",false,loader);
         validator=new HostValidator(loader,base,provider,event);
-        resolver=new HostResolver(app,db,code,name,validator,new HostScanner(loader,base,provider,event));
+        resolver=new HostResolver(db,code,name,validator,new HostScanner(loader,base,provider,event));
         resolveFailure="";
         return true;
     }
@@ -279,7 +270,7 @@ public final class Entry extends XposedModule {
         }
         installResolvedHooks();
         updateCastPreference();
-        resolver.ensure(true,!playerBottomInstalled.get()||!castSupported);
+        resolver.ensure(true,!playerBottomInstalled.get()||!castSupported||(record==null || record.extractionRevision<1 && !HostDb.hasFeatureMappings(record)));
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean playerBottomInstalled = new java.util.concurrent.atomic.AtomicBoolean();
@@ -288,6 +279,11 @@ public final class Entry extends XposedModule {
     private void installResolvedHooks() {
         HostDb.Record record = resolver.peek();
         if (record == null) return;
+        SearchFeatures.installResolved(this,record,loader);
+        UiFeatures.installPlayerAi(this,record);
+        AdFeatures.installResolvedRotate(this,loader,record,true);
+        MembershipFeatures.installRights(this,loader,soundRole(record,"sound.rights_async"),soundRole(record,"sound.rights_sync"));
+        OptionalFeatures.installResolved(this,record,loader);
         castSupported=CastSync.supports(loader,record);
         if (playerBottomInstalled.compareAndSet(false, true)
                 && !AdFeatures.installPlayerBottomPromotions(this, loader, record)) {
@@ -296,13 +292,19 @@ public final class Entry extends XposedModule {
         installSplash(loader);
     }
 
+    private static String soundRole(HostDb.Record record,String role){
+        HostDb.Target target=record==null?null:record.target(role);
+        return target!=null && "com.tencent.qqmusic.activity.soundfx.supersound.rights.SoundEffectRightsManager".equals(target.owner)
+                && java.util.Arrays.equals(target.params,new String[]{"int","int"}) ? target.method : null;
+    }
+
     private final java.util.concurrent.atomic.AtomicBoolean lifecycleRegistered=new java.util.concurrent.atomic.AtomicBoolean();
-    private void registerToast(Application app){
+    private void registerLifecycle(Application app){
         if(!lifecycleRegistered.compareAndSet(false,true))return;
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
             public void onActivityResumed(android.app.Activity a){
                 ensureResolver(a.getApplicationContext());
-                showToast(a);
+                DailySign.maybe(a.getApplicationContext());
             }
             public void onActivityCreated(android.app.Activity a,android.os.Bundle b){}
             public void onActivityStarted(android.app.Activity a){}
@@ -312,25 +314,10 @@ public final class Entry extends XposedModule {
             public void onActivityDestroyed(android.app.Activity a){}
         });
     }
-    private void showToast(android.app.Activity a){
-        DailySign.maybe(a.getApplicationContext());
-        if (!startupComplete || !startupNoticeHandled.compareAndSet(false, true)) return;
-        try {
-            boolean available = hasBusinessHooks();
-            String notice = StatusText.startupNotice(preferences(a).getBoolean("startup_toast", true), available);
-            if (notice != null) {
-                android.widget.Toast.makeText(a.getApplicationContext(), notice, android.widget.Toast.LENGTH_LONG).show();
-                toastShown = true;
-                Log.i(TAG, available ? "startup toast shown" : "startup failure toast shown");
-            }
-        } catch (Throwable error) {
-            startupNoticeHandled.set(false);
-            Log.w(TAG, "startup toast failed", error);
-        }
-        flush(true);
-    }
+    static boolean defaultEnabled(String feature){return !"search_blank_hint".equals(feature);}
     boolean enabled(String feature){
-        try {SharedPreferences p=prefs;return p==null || (p.getBoolean("enabled",true)&&p.getBoolean(feature,true));}
+        try {SharedPreferences p=prefs;return p==null ? defaultEnabled(feature)
+                : p.getBoolean("enabled",true)&&p.getBoolean(feature,defaultEnabled(feature));}
         catch(Throwable t){return false;}
     }
     private synchronized Stat state(String f){Stat s=stats.get(f);if(s==null){s=new Stat();stats.put(f,s);}return s;}
@@ -574,8 +561,8 @@ public final class Entry extends XposedModule {
     }
     private synchronized String report(){
         JSONObject root=new JSONObject();try{
-            root.put("module","U音 1.10");root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
-            root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("toastShown",toastShown);root.put("lifecycleRegistered",lifecycleRegistered.get());
+            root.put("module","U音 "+BuildConfig.VERSION_NAME);root.put("pid",android.os.Process.myPid());root.put("signTasks",SignTasks.diagnostics());root.put("dailySignResult",DailySign.status());root.put("dailySignStreak",DailySign.streak());root.put("accountEventsReady",DailySign.accountEventsReady());
+            root.put("adaptation","actual_hook_registration");root.put("time",System.currentTimeMillis());root.put("lifecycleRegistered",lifecycleRegistered.get());
             root.put("hostVersion",HostResolver.installedVersionCode(context));root.put("hostAdapted",resolver!=null&&resolver.peek()!=null);root.put("hostResolve",resolver==null?("none/"+resolveFailure):resolver.state());
             root.put("hostAdaptMs",resolver==null?-1:resolver.lastElapsedMs());root.put("hostAdaptFrom",resolver==null?"":resolver.lastSource());
             root.put("hostPeek",resolver==null?"":resolver.peekTrace());root.put("hostRemoteErr",resolver==null?"":resolver.remoteError());root.put("hostScanMs",resolver==null?-1:resolver.lastScanMs());root.put("hostRemoteMs",resolver==null?-1:resolver.lastRemoteMs());

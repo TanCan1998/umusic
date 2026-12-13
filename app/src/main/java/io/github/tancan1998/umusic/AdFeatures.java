@@ -48,7 +48,8 @@ final class AdFeatures {
         String eggs = QQ + "business.ad.easterEgg.h";
         skip(PLAYER, eggs, "d", boolean.class, false, SONG);
         skip(PLAYER, eggs, "h", boolean.class, false, SONG);
-        installRotateRequest(module, loader);
+        module.expected(PLAYER);
+        installResolvedRotate(module, loader, module.hostRecord, false);
         module.expected(PLAYER); // The bottom queue is installed when the versioned record is ready.
         skip(PLAYER, QQ + "modular.module.musichall.frames.radar.ad.k", "p", boolean.class, false);
 
@@ -311,13 +312,27 @@ final class AdFeatures {
         };
     }
 
-    private static void installRotateRequest(Entry module, ClassLoader loader) {
-        module.expected(PLAYER);
+    private static final java.util.WeakHashMap<Entry, Boolean> rotationInstalled = new java.util.WeakHashMap<>();
+
+    static synchronized void installResolvedRotate(Entry module, ClassLoader loader, HostDb.Record record, boolean resolved) {
+        if (rotationInstalled.containsKey(module)) return;
+        HostDb.Target mapping = record == null ? null : record.target("player.rotate_request");
         try {
-            Class<?> observable = Class.forName("rx.d", false, loader);
-            Method just = method(loader, "rx.d", "a0", observable, Object.class);
-            Method request = method(loader, QQ + "business.playercommon.normalplayer.optimized.ad.a",
-                    "c", observable, Class.forName("com.tencent.qqmusicplayerprocess.network.w", false, loader));
+            String namespace = QQ + "business.playercommon.normalplayer.optimized.ad.";
+            if (mapping != null && (!mapping.owner.startsWith(namespace) || mapping.params.length != 1
+                    || !mapping.params[0].startsWith("com.tencent.qqmusicplayerprocess.network."))) return;
+            String owner = mapping == null ? namespace + "a" : mapping.owner;
+            Class<?> requestType = Class.forName(mapping == null ? "com.tencent.qqmusicplayerprocess.network.w"
+                    : mapping.params[0], false, loader);
+            Method request = Class.forName(owner, false, loader).getDeclaredMethod(mapping == null ? "c" : mapping.method, requestType);
+            Class<?> observable = request.getReturnType();
+            String factory = switch (observable.getName()) {
+                case "rx.Observable" -> "just";
+                case "rx.d" -> "a0";
+                default -> throw new NoSuchMethodException("unknown rotation response type");
+            };
+            Method just = method(loader, observable.getName(), factory, observable, Object.class);
+            if (!Modifier.isStatic(just.getModifiers())) throw new NoSuchMethodException("non-static Rx factory");
             bind(module, request, "player-rotate-no-ad", chain -> {
                 module.entered(PLAYER);
                 if (!module.enabled(PLAYER)) return chain.proceed();
@@ -326,8 +341,9 @@ final class AdFeatures {
                 return noAd;
             });
             module.installed(PLAYER);
+            rotationInstalled.put(module, true);
         } catch (Throwable error) {
-            module.warning(PLAYER, "player rotate no-ad response", error);
+            if (resolved) module.warning(PLAYER, "player rotate no-ad response", error);
         }
     }
 
@@ -355,10 +371,11 @@ final class AdFeatures {
     private static void installSearchHint(Entry module) {
         String key = "home_search_hint";
         UiFeatures.register(key, QQ + "ui.SearchInputAnimationView", "setHint", void.class, chain -> {
-            module.entered(key);
-            if (!module.enabled(key)) return chain.proceed();
-            module.hit(key);
-            return chain.proceed(new Object[]{"搜索", null, false});
+            String feature = module.enabled("search_blank_hint") ? "search_blank_hint" : key;
+            module.entered(feature);
+            if (!module.enabled(feature)) return chain.proceed();
+            module.hit(feature);
+            return chain.proceed(new Object[]{feature.equals(key) ? "搜索" : "\u200B", null, false});
         }, String.class.getName(), String.class.getName(), "boolean");
     }
 

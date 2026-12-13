@@ -52,6 +52,12 @@ public class d {
     private d(Object value) { this.value = value; }
     public static d a0(Object value) { return new d(value); }
 }''')
+src('rx.Observable', '''package rx;
+public class Observable {
+    public final Object value;
+    private Observable(Object value) { this.value = value; }
+    public static Observable just(Object value) { return new Observable(value); }
+}''')
 src('com.tencent.qqmusic.business.playercommon.normalplayer.optimized.ad.a', '''
 package com.tencent.qqmusic.business.playercommon.normalplayer.optimized.ad;
 public class a {
@@ -171,6 +177,9 @@ import com.tencent.qqmusic.minibarviptips.view.MinibarTopTipView;
 import com.tencent.qqmusic.minibarviptips.view.MinibarTopVipCommTipView;
 import com.tme.operationpointplatform.m;
 public class AdFeaturesTest {
+    private static Object rotationValue(Object response) throws ReflectiveOperationException {
+        return response.getClass().getField("value").get(response);
+    }
     public record Card(int type) { public int d() { return type; } }
 
     static void check(boolean value, String description) {
@@ -215,9 +224,9 @@ public class AdFeaturesTest {
         var ads = new com.tencent.qqmusic.business.playercommon.normalplayer.optimized.ad.a();
         w request = new w();
         Class<?>[] adSignature = {w.class};
-        check(((rx.d) call(ads, "c", adSignature, request)).value == null, "rotation emits the native no-ad value");
+        check(rotationValue(call(ads, "c", adSignature, request)) == null, "rotation emits the native no-ad value");
         module.toggles.put("enabled", false);
-        check(((rx.d) call(ads, "c", adSignature, request)).value == request, "master off restores rotary request");
+        check(rotationValue(call(ads, "c", adSignature, request)) == request, "master off restores rotary request");
         module.toggles.put("enabled", true);
 
         var guide = new Queue();
@@ -304,6 +313,13 @@ with tempfile.TemporaryDirectory(prefix='umusic-ad-contract-') as directory:
                             capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(result.stderr)
+    subprocess.run(['java', '-cp', str(classes), 'io.github.tancan1998.umusic.AdFeaturesTest'], check=True)
+
+    request_path = work / 'com/tencent/qqmusic/business/playercommon/normalplayer/optimized/ad/a.java'
+    request_path.write_text(request_path.read_text().replace('rx.d c(', 'rx.Observable c(')
+                            .replace('rx.d.a0(', 'rx.Observable.just('))
+    (classes / 'rx/d.class').unlink()
+    subprocess.run(['javac', '-cp', str(classes), '-d', str(classes), str(request_path)], check=True)
     subprocess.run(['java', '-cp', str(classes), 'io.github.tancan1998.umusic.AdFeaturesTest'], check=True)
 
     queue_classes = classes.joinpath(*player_guide.split('.'))

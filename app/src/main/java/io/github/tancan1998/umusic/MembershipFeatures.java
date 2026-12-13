@@ -11,6 +11,10 @@ final class MembershipFeatures {
     private static final String USER="com.tencent.qqmusic.business.user.";
     private static final String SOUND="com.tencent.qqmusic.activity.soundfx.supersound.";
     static void install(Entry module,ClassLoader loader){
+        install(module,loader,null,null);
+    }
+
+    static void install(Entry module,ClassLoader loader,String asyncName,String syncName){
         module.replace("vip_popup","com.tencent.qqmusic.dialog.vipremind.f","q",void.class,null,
             "java.lang.String","com.tencent.qqmusic.dialog.universal.response.c","java.lang.String","com.tencent.qqmusiccommon.xray.dialog.b");
         module.replace("vip_popup","com.tencent.qqmusic.business.playernew.vipguide.s","x",boolean.class,false,"boolean");
@@ -21,7 +25,9 @@ final class MembershipFeatures {
             memberQuery(module,loader,USER+"a",name);
         module.replace("sound_effects",SOUND+"kuikly.u6","V",boolean.class,true,
             "com.tencent.qqmusicplayerprocess.audio.supersound.AepEffect","android.app.Activity","java.lang.String");
-        installRights(module,loader);
+        module.expected("sound_effects");
+        module.expected("sound_effects");
+        installRights(module,loader,asyncName,syncName);
     }
     private static void memberQuery(Entry m,ClassLoader loader,String owner,String name){
         m.expected("local_vip");m.expected("sound_effects");
@@ -47,22 +53,30 @@ final class MembershipFeatures {
         }
         return false;
     }
-    private static void installRights(Entry m,ClassLoader loader){
+    private static final java.util.WeakHashMap<Entry, Boolean> rightsInstalled=new java.util.WeakHashMap<>();
+
+    static synchronized void installRights(Entry m,ClassLoader loader,String asyncName,String syncName){
+        if(rightsInstalled.containsKey(m))return;
         final String owner=SOUND+"rights.SoundEffectRightsManager";
         // Register as a unit: the synchronous and Rx entry points share the same result contract.
-        m.expected("sound_effects");m.expected("sound_effects");
         List<XposedInterface.HookHandle> handles=new ArrayList<>();
         try{
             Class<?> result=Class.forName(SOUND+"rights.g",false,loader);
             Class<?> success=Class.forName(SOUND+"rights.g$d",false,loader);
             if(!result.isAssignableFrom(success))throw new IllegalStateException("rights result hierarchy changed");
             Constructor<?> constructor=success.getConstructor();
-            Class<?> rx=Class.forName("rx.d",false,loader);
-            Method just=rx.getDeclaredMethod("a0",Object.class);
-            if(just.getReturnType()!=rx)throw new NoSuchMethodException("Rx just return changed");
             Class<?> manager=Class.forName(owner,false,loader);
-            Method async=manager.getDeclaredMethod("R",int.class,int.class),sync=manager.getDeclaredMethod("e0",int.class,int.class);
-            if(async.getReturnType()!=rx||sync.getReturnType()!=result)throw new NoSuchMethodException("rights entry return changed");
+            Method sync=manager.getDeclaredMethod(syncName==null?"e0":syncName,int.class,int.class);
+            if(sync.getReturnType()!=result)throw new NoSuchMethodException("rights sync return changed");
+            Method async=manager.getDeclaredMethod(asyncName==null?"R":asyncName,int.class,int.class);
+            Class<?> rx=async.getReturnType();
+            String factory=switch(rx.getName()){
+                case "rx.Observable" -> "just";
+                case "rx.d" -> "a0";
+                default -> throw new NoSuchMethodException("unknown rights response type");
+            };
+            Method just=rx.getDeclaredMethod(factory,Object.class);
+            if(just.getReturnType()!=rx||!java.lang.reflect.Modifier.isStatic(just.getModifiers()))throw new NoSuchMethodException("Rx just return changed");
             for(Method method:new Method[]{async,sync}){
                 handles.add(m.hook(method).setId("umusic-sound-rights-"+method.getName()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(c->{
                     m.entered("sound_effects");if(!m.enabled("sound_effects"))return c.proceed();
@@ -72,6 +86,7 @@ final class MembershipFeatures {
                 }));
             }
             m.installed("sound_effects");m.installed("sound_effects");
+            rightsInstalled.put(m,true);
         }catch(Throwable t){for(int i=handles.size()-1;i>=0;i--)handles.get(i).unhook();m.warning("sound_effects",owner,t);}
     }
 }

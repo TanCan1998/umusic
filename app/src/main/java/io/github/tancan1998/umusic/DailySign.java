@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
-import android.widget.Toast;
 import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -146,7 +145,7 @@ final class DailySign {
             if(id<=0)finish(app,request,false,"签到失败：请求未派发");
         }catch(Throwable t){
             if(pending!=null)finish(app,pending,false,"签到失败："+t.getClass().getSimpleName());
-            else {status="签到失败："+t.getClass().getSimpleName();notify(app,status);}
+            else {status="签到失败："+t.getClass().getSimpleName();module.diagnosticChanged();}
             module.warning("auto_sign","签到执行",t);
         }
     }
@@ -193,7 +192,7 @@ final class DailySign {
         if(!request.completed.compareAndSet(false,true))return;
         if(request.timeout!=null)main.removeCallbacks(request.timeout);if(active==request)active=null;status=message;
         if(success){SharedPreferences p=module.preferences(app);p.edit().putBoolean(request.key,true).apply();streakDays=confirmedStreak(p,request.key);module.hit("auto_sign");}
-        notify(app,message);module.diagnosticChanged();
+        module.diagnosticChanged();
     }
     interface Reply {void result(int code,JSONObject data,String error);}
     static String uin()throws Exception{return (String)getUin.invoke(null);}
@@ -231,5 +230,4 @@ final class DailySign {
         });
         if((Integer)dispatch.invoke(null,req,callback)<=0)main.post(()->reply.result(-1,null,"请求未派发"));
     }
-    private static void notify(Context app,String message){if(!module.enabled("auto_sign"))return;main.post(()->Toast.makeText(app,message,Toast.LENGTH_LONG).show());}
 }

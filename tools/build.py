@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build using the Java/D8/signing toolchain already used by U闲."""
-import os,pathlib,subprocess,shutil,sys
+import json,os,pathlib,subprocess,shutil,sys
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 out=ROOT/'build';out.mkdir(exist_ok=True)
@@ -8,11 +8,13 @@ dl=pathlib.Path(os.environ.get('DL',ROOT/'.tools'))
 def generate_build_config(root,out,debug):
     # Generated, never checked in: the mode is a property of this build, not of the source.
     src=out/'BuildConfig.java'
+    version=json.loads((root/'release.json').read_text())['version_name']
     src.write_text(
         'package io.github.tancan1998.umusic;\n'
         'final class BuildConfig {\n'
         '    static final boolean DEBUG = %s;\n'
-        '}\n' % ('true' if debug else 'false'))
+        '    static final String VERSION_NAME = %s;\n'
+        '}\n' % ('true' if debug else 'false',json.dumps(version)))
     print('build mode','debug' if debug else 'release')
     return src
 

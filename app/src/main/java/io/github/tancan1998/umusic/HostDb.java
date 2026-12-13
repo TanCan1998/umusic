@@ -106,6 +106,7 @@ final class HostDb {
 
     static final class Record {
         int versionCode;
+        int extractionRevision;
         String versionName="";
         String source="scan";
         boolean verified;
@@ -117,6 +118,7 @@ final class HostDb {
             try{
                 JSONObject root=new JSONObject();
                 root.put("schema",2);
+                root.put("extractionRevision",extractionRevision);
                 root.put("versionCode",versionCode);
                 root.put("versionName",versionName);
                 root.put("source",source);
@@ -132,6 +134,7 @@ final class HostDb {
         static Record fromJson(JSONObject root){
             if(root==null)return null;
             Record record=new Record();
+            record.extractionRevision=root.optInt("extractionRevision",0);
             record.versionCode=root.optInt("versionCode",-1);
             record.versionName=root.optString("versionName","");
             // Generated records key on versionName alone, so a record is valid with either.
@@ -237,15 +240,22 @@ final class HostDb {
             for(java.util.Map.Entry<String,String> e:record.hooks.entrySet()){
                 if(!existing.hooks.containsKey(e.getKey())){existing.hooks.put(e.getKey(),e.getValue());changed=true;}
             }
+            if(record.extractionRevision>existing.extractionRevision){
+                existing.extractionRevision=record.extractionRevision;
+                changed=true;
+            }
             if(!changed)return;
             JSONObject merged=existing.toJson();
             if(merged==null)return;
-            prefs.edit().putString(keyOf(existing),merged.toString()).apply();
+            android.content.SharedPreferences.Editor edit=prefs.edit().putString(keyOf(existing),merged.toString());
+            if(existing.versionCode>0&&!existing.versionName.isEmpty())edit.putString(PREFIX_NAME+existing.versionName,merged.toString());
+            edit.apply();
             return;
         }
         // Never lose a target that is already known: a scan can only add to what the bundle
         // or an earlier run established, so the incoming record is folded into the stored one.
         if(existing!=null){
+            record.extractionRevision=Math.max(existing.extractionRevision,record.extractionRevision);
             for(java.util.Map.Entry<String,String> e:existing.hooks.entrySet()){
                 if(!record.hooks.containsKey(e.getKey()))record.hooks.put(e.getKey(),e.getValue());
             }
@@ -276,6 +286,15 @@ final class HostDb {
      * hooks happened to register on this launch — that record is a fallback, never evidence
      * that the build was properly resolved.
      */
+    static boolean hasFeatureMappings(Record record){
+        return record!=null && record.hooks.keySet().containsAll(java.util.Arrays.asList(
+                "more.red_dot_bind","more.red_dot_row","more.red_dot_view","player.rotate_request",
+                "sound.rights_async","sound.rights_sync","search.hint_text","search.yuanbao",
+                "search.yuanbao_view","search.ai_logo","search.ai_logo_view","player.yuanbao_gate",
+                "player.music_pet","player.music_pet_view","player.share_guide","player.live_guide",
+                "player.live_guide_legacy","comment.ad_manager"));
+    }
+
     static int rank(String source){
         if("bundled".equals(source))return 3;
         if("remote".equals(source))return 2;

@@ -46,6 +46,7 @@ public class Entry implements XposedInterface {
  public android.content.SharedPreferences preferences(android.content.Context c){return prefs;}
  public String diagnostics(){return new org.json.JSONObject(Map.of("cast_sync",Map.of("status","compatible"),"signTasks",Map.of("普通日签","今日已签到"))).toString();}
  public void settingChanged(){}
+ public static boolean defaultEnabled(String key){return !"search_blank_hint".equals(key);}
  public int castPreferenceUpdates=0;
  public void updateCastPreference(){castPreferenceUpdates++;}
  public final Set<String> expected=new LinkedHashSet<>(),installed=new LinkedHashSet<>(),hits=new LinkedHashSet<>(),warnings=new LinkedHashSet<>(),notes=new LinkedHashSet<>();
@@ -142,10 +143,12 @@ public class NativeSettingsContractTest {{
   check(pageRows.stream().filter(s->s.type==9).count()==5,"native card footers");
   check(pageRows.stream().filter(s->s.type==6).count()==5,"native space between groups");
   var switches=pageRows.stream().filter(s->s.type==0).toList();
-  check(switches.size()==26,"all options remain visible: "+switches.size());
+  check(switches.size()==33,"all options remain visible: "+switches.size());
+  check(switches.stream().noneMatch(s->"显示启动提示".equals(s.title)),"startup toast row removed");
+  check(switches.stream().anyMatch(s->"清空搜索框提示文字".equals(s.title)&&!s.on),"blank search hint defaults off");
   check(pageRows.stream().map(s->s.tag).distinct().count()==pageRows.size(),"distinct host row tags");
   for(Setting s:switches)check(s.listener!=null&&s.tag instanceof Integer,"switch contract: "+s.title);
-  Setting cast=switches.get(2);
+  Setting cast=switches.get(1);
   check("同步设备投放播放状态".equals(cast.title)&&"宿主适配就绪".equals(cast.subtitle),"cast switch and inline status");
   check(pageRows.stream().anyMatch(s->"普通日签 · 今日已签到".equals(s.title)),"sign task details remain visible");
   f plain=new f(ctx,event,new android.os.Bundle());
@@ -158,7 +161,7 @@ public class NativeSettingsContractTest {{
   check(Boolean.FALSE.equals(module.prefs.data.get("cast_sync"))&&module.castPreferenceUpdates==2,"playback process notified for both switches");
   page.rebuildSetting();
   check(!page.getSettings().stream().filter(s->s.type==0).findFirst().get().listener.isSwitchOn(),"preference survives a rebuild");
-  check(page.getSettings().size()==pageRows.size()&&page.getSettings().size()==47,"rebuild does not duplicate rows");
+  check(page.getSettings().size()==pageRows.size()&&page.getSettings().size()==54,"rebuild does not duplicate rows");
   // --- per-hook isolation: one failing hook must not discard the integration
   Entry.failId="umusic-settings-title";Entry.hooks.clear();
   module.warnings.clear();module.installed.clear();
@@ -193,6 +196,13 @@ public class HostDbTest {
   check(db.find(7755).verified,"verified record wins even when older");
   db.put(rec(7755,"scan",false,999));
   check(db.find(7755).verified,"unverified scan cannot downgrade a verified record");
+  HostDb.Record remote=rec(7755,"remote",false,1000);
+  remote.extractionRevision=1;
+  remote.hooks.put("more.red_dot_view","fixture.SettingView#dot");
+  db.put(remote);
+  check(db.find(7755).verified && db.find(7755).extractionRevision==1
+        && db.find(7755).hooks.containsKey("more.red_dot_view")
+        && db.findByName(remote.versionName).hooks.containsKey("more.red_dot_view"),"remote backfill keeps verified roles and refreshes both keys");
   for(int i=1;i<=12;i++)db.put(rec(7755+i,"bundled",true,i));
   for(int i=1;i<=8;i++)db.put(rec(7755-i,"bundled",true,i));
   db.prune(7755);

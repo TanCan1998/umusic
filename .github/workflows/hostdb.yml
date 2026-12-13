@@ -2,8 +2,8 @@ name: Host database
 
 # Keeps hostdb/ in step with QQ Music releases. The store publish page carries the version,
 # the file's md5 and its size, so a new build can be found and analysed without a browser:
-# the APK's dex files are read with byte ranges, and each hook point is located by a string
-# literal that only that method mentions.
+# DEX files are read with byte ranges. Role discovery checks string markers, signatures
+# and field references, and publishes only a complete baseline for the detected APK.
 
 on:
   schedule:
@@ -43,9 +43,12 @@ jobs:
           set -euo pipefail
           python3 tools/fetch_host.py --only version | tee /tmp/detect.txt
           version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
+          md5=$(sed -n 's/^newest: .* md5=\([0-9A-Fa-f]*\)$/\1/p' /tmp/detect.txt)
+          test -n "$version" && test -n "$md5"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "md5=$md5" >> "$GITHUB_OUTPUT"
           # Backfill feature roles even if the store has not changed host versions.
-          if [ -f "hostdb/${version}.json" ] && PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import complete_record; sys.exit(not complete_record(json.load(open(sys.argv[1]))))' "hostdb/${version}.json"; then
+          if [ -f "hostdb/${version}.json" ] && PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "hostdb/${version}.json" "$version" "$md5"; then
             echo "known=true" >> "$GITHUB_OUTPUT"
             echo "already recorded: ${version}"
           else
@@ -56,6 +59,7 @@ jobs:
         if: steps.detect.outputs.known == 'false' || inputs.force
         env:
           VERSION: ${{ steps.detect.outputs.version }}
+          APK_MD5: ${{ steps.detect.outputs.md5 }}
           UMUSIC_CACHE: ${{ runner.temp }}/hostdb-cache
         run: |
           set -euo pipefail
@@ -65,7 +69,7 @@ jobs:
           }
           tail -20 /tmp/extract.txt
           test -n "$VERSION"
-          PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import complete_record; r=json.load(open(sys.argv[1])); sys.exit(not (r.get("versionName")==sys.argv[2] and complete_record(r)))' "$UMUSIC_CACHE/$VERSION.json" "$VERSION"
+          PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "$UMUSIC_CACHE/$VERSION.json" "$VERSION" "$APK_MD5"
           cp -- "$UMUSIC_CACHE/$VERSION.json" "hostdb/$VERSION.json"
 
       - name: Record the build

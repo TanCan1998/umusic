@@ -44,12 +44,57 @@ UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
 # Every literal below was confirmed against a real build; a method that mentions it is the
 # one the module has to reach. Roles are the names the runtime already looks up.
 MARKERS = [
+    ('player.rotate_request', 'requestAdvertising, network not available', 'com.tencent.qqmusic.business.playercommon.normalplayer.optimized.ad'),
+    ('sound.rights_async', '[openEffect] SVip', 'com.tencent.qqmusic.activity.soundfx.supersound.rights'),
     ('splash.gate', 'SplashEnableHelper', 'com.tencent.qqmusic.business.ad.splash'),
     ('search.hot_ad', 'KEY_CLOSE_SEARCH_HOT_WORD_PAGE_ADVERT_ID', 'com.tencent.qqmusic.fragment.search'),
     ('search.yuanbao', 'initAiAssistant', 'com.tencent.qqmusic.fragment.search'),
+    ('player.yuanbao_gate', 'KEY_AI_AGENT_SHOW_IN_PLAYER_PAGE_V2', 'com.tencent.qqmusic.business.playernew.view.playersong.multimodeentrance'),
     ('search.ai_logo', 'showAiAssistantPag needAnim ', 'com.tencent.qqmusic.fragment.search'),
+    ('comment.ad_manager', 'onAdLoaded: no ad', 'com.tencent.qqmusic.business.ad.comment'),
+    ('player.share_guide', 'showShareGuide: isHit = ', 'com.tencent.qqmusic.business.playernew.view'),
+    ('player.live_guide', '[showLiveBubbleV2] color = ', 'com.tencent.qqmusic.business.playernew.view.live'),
+    ('player.live_guide_legacy', 'showLiveBubble but isHitAbt and showPop', 'com.tencent.qqmusic.business.playernew.view.live'),
+    ('player.music_pet', '[updateMusicPetUi]showMusicPet     WebBoost.webviewInitData().value =null', 'com.tencent.qqmusic.business.playernew.view.playersong'),
     ('vip.remind', 'openVipRemindDialog', 'com.tencent.qqmusic.dialog.vipremind'),
 ]
+
+EXTRACTION_REVISION = 1
+MORE = 'com/tencent/qqmusic/fragment/morefeatures/'
+SETTING_VIEW = MORE + 'settings/view/SettingView'
+SETTING = MORE + 'settings/base/Setting'
+FIELD_MARKERS = {
+    'search.yuanbao': ('search.yuanbao_view', 'Landroid/view/View;'),
+    'search.ai_logo': ('search.ai_logo_view', 'Lcom/tencent/qqmusic/pag/QQMusicPAGImageView;'),
+    'player.music_pet': ('player.music_pet_view', 'Landroid/widget/FrameLayout;'),
+}
+RIGHTS = 'com/tencent/qqmusic/activity/soundfx/supersound/rights/SoundEffectRightsManager'
+SEARCH = 'com/tencent/qqmusic/fragment/search/'
+HINT = 'Lcom/tencent/qqmusic/business/online/response/gson/SearchResultHintItemGson;'
+RX_TYPES = {'Lrx/Observable;', 'Lrx/d;'}
+
+# A marker is a candidate only when the actual DEX signature matches the feature.
+MARKER_SIGNATURES = {
+    'search.yuanbao': ({'V'}, ()),
+    'player.yuanbao_gate': ({'Z'}, ('I',)),
+    'search.ai_logo': ({'V'}, ('Z',)),
+    'comment.ad_manager': ({'V'}, ('Ljava/util/List;',)),
+    'player.share_guide': ({'V'}, ('I',)),
+    'player.live_guide': ({'V'}, ('I', 'Ljava/lang/String;', 'I')),
+    'player.live_guide_legacy': ({'V'}, None),
+    'player.music_pet': ({'V'}, ()),
+    'player.rotate_request': (RX_TYPES, None),
+    'sound.rights_async': (RX_TYPES, ('I', 'I')),
+}
+
+
+def java_type(descriptor):
+    return {'Z':'boolean', 'I':'int'}.get(descriptor, descriptor.removeprefix('L').removesuffix(';').replace('/', '.'))
+
+
+def method_target(owner, name, params):
+    return f"{owner.replace('/', '.')}#{name}({','.join(map(java_type, params))})"
+
 
 PLAYER_PACKAGE = 'com/tencent/qqmusic/business/playernew/view/playersong/'
 PLAYER_QUEUE_MARKERS = ('add event  =', 'GuidePopManager')
@@ -323,6 +368,7 @@ class Dex:
         self.str_off = struct.unpack_from('<I', data, 60)[0]
         self.type_off = struct.unpack_from('<I', data, 68)[0]
         self.proto_off = struct.unpack_from('<I', data, 76)[0]
+        self.field_off = struct.unpack_from('<I', data, 84)[0]
         self.method_size, self.method_off = struct.unpack_from('<II', data, 88)
         self.class_defs_size = struct.unpack_from('<I', data, 96)[0]
         self.class_defs_off = struct.unpack_from('<I', data, 100)[0]
@@ -344,6 +390,62 @@ class Dex:
     def descriptor(self, type_index):
         index = struct.unpack_from('<I', self.d, self.type_off + type_index * 4)[0]
         return self.string(index)
+
+    def field_parts(self, index):
+        owner, field_type, name = struct.unpack_from('<HHI', self.d, self.field_off + index * 8)
+        return self.descriptor(owner)[1:-1], self.descriptor(field_type), self.string(name)
+
+    def discover_feature(self, owner, name, index, code_off, access):
+        roles = []
+        if owner == SEARCH + 'OnlineSearchFragment':
+            if not access & 8 and self.signature(index) == ('Landroid/text/SpannableString;', (HINT,)):
+                roles.append(('search.hint_text', method_target(owner, name, (HINT,))))
+        elif owner == RIGHTS:
+            ret, params = self.signature(index)
+            if params == ('I', 'I') and ret.startswith('L' + RIGHTS.rsplit('/', 1)[0] + '/'):
+                if any(self.owner_of(ins[1]) == ('io/reactivex/Single', 'blockingGet')
+                       for ins in self.instructions(code_off) if (ins[0] & 255) in (0x6e, 0x74)):
+                    roles.append(('sound.rights_sync', method_target(owner, name, params)))
+        elif owner.startswith(MORE) and name == 'onBindViewHolder':
+            ret, params = self.signature(index)
+            if (ret, params) == ('V', ('Landroidx/recyclerview/widget/RecyclerView$ViewHolder;', 'I')):
+                # The drawer adapter takes MoreFeaturesFragment in its constructor.
+                # A generic settings adapter also calls setSetting, so require both.
+                instructions = list(self.instructions(code_off))
+                if any(self.owner_of(ins[1]) == (SETTING_VIEW, 'setSetting')
+                       for ins in instructions if (ins[0] & 255) in (0x6e, 0x74)):
+                    fields = {self.field_parts(ins[1]) for ins in instructions if (ins[0] & 255) == 0x54}
+                    rows = [(cls, field) for cls, typ, field in fields
+                            if cls.startswith(owner + '$') and typ == 'L' + SETTING_VIEW + ';']
+                    if len(rows) == 1:
+                        cls, field = rows[0]
+                        roles.extend((('more.red_dot_bind', method_target(owner, name, params)),
+                                      ('more.red_dot_row', cls.replace('/', '.') + '#' + field)))
+        elif owner == SETTING_VIEW:
+            # After reading the model's plain-dot flag, the binder reads the ImageView
+            # it toggles. Require that same field to be read for getVisibility as well.
+            if self.signature(index) == ('V', ()):
+                reads_flag = False
+                image = None
+                candidates = set()
+                queried = set()
+                for ins in self.instructions(code_off):
+                    op = ins[0] & 255
+                    if op == 0x54:
+                        cls, typ, field = self.field_parts(ins[1])
+                        image = field if cls == owner and typ == 'Landroid/widget/ImageView;' else None
+                    elif op in (0x6e, 0x74):
+                        called_owner, called = self.owner_of(ins[1])
+                        if (called_owner, called) == (SETTING, 'isShowRedDot'):
+                            reads_flag = True
+                        if image and called == 'getVisibility':
+                            queried.add(image)
+                        if image and reads_flag and called == 'setVisibility' and not candidates:
+                            candidates.add(image)
+                        image = None
+                for field in candidates & queried:
+                    roles.append(('more.red_dot_view', owner.replace('/', '.') + '#' + field))
+        return roles
 
     def method_id(self, index):
         if not 0 <= index < self.method_size:
@@ -381,7 +483,7 @@ class Dex:
                 width = 5
             elif opcode in (0xfa, 0xfb):
                 width = 4
-            elif opcode in (0x03, 0x06, 0x09, 0x14, 0x17, 0x1b, 0x24, 0x25, 0x26, 0x2a, 0x2b, 0x2c, 0xfc, 0xfd) or 0x6e <= opcode <= 0x78:
+            elif opcode in (0x03, 0x06, 0x09, 0x14, 0x17, 0x1b, 0x24, 0x25, 0x26, 0x2a, 0x2b, 0x2c, 0xfc, 0xfd) or 0x6e <= opcode <= 0x72 or 0x74 <= opcode <= 0x78:
                 width = 3
             elif opcode in (0x02, 0x05, 0x08, 0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c, 0x1f, 0x20, 0x22, 0x23, 0x29, 0xfe, 0xff) or 0x2d <= opcode <= 0x3d or 0x44 <= opcode <= 0x6d or 0x90 <= opcode <= 0xaf or 0xd0 <= opcode <= 0xe2:
                 width = 2
@@ -491,9 +593,9 @@ class Dex:
             return None
         return (f'{owner.replace("/", ".")}#{name}({CAST_DEVICE[1:-1].replace("/", ".")})',)
 
-    def scan(self, wanted):
+    def scan(self, wanted, feature_hits=None):
         """Every (literal, owner, method) whose code mentions one of the wanted literals."""
-        if not wanted:
+        if not wanted and feature_hits is None:
             return []
         by_index = {index: literal for literal, index in wanted.items() if literal != PLAYER_QUEUE_MARKERS[1]}
         hits = []
@@ -510,6 +612,10 @@ class Dex:
             for _ in range(static_fields + instance_fields):
                 _, p = uleb(self.d, p)
                 _, p = uleb(self.d, p)
+            class_owner = self.descriptor(struct.unpack_from('<I', self.d, off)[0])[1:-1] if feature_hits is not None else ''
+            discover = (class_owner.startswith(MORE) or class_owner == RIGHTS
+                        or class_owner == SEARCH + 'OnlineSearchFragment')
+            drawer = False
             for count in (direct_methods, virtual_methods):
                 method_index = 0
                 for _ in range(count):
@@ -519,8 +625,14 @@ class Dex:
                     method_index += diff
                     if code_off == 0:
                         continue
-                    literal = self.mentions(code_off, by_index)
-                    if literal:
+                    if discover:
+                        owner, name = self.owner_of(method_index)
+                        if owner.startswith(MORE) and name == '<init>':
+                            drawer |= ('L' + MORE + 'MoreFeaturesFragment;') in self.signature(method_index)[1]
+                        if name != 'onBindViewHolder' or drawer:
+                            for role, target in self.discover_feature(owner, name, method_index, code_off, access):
+                                feature_hits.setdefault(role, set()).add(target)
+                    for literal in self.mentions(code_off, by_index):
                         owner, name = self.owner_of(method_index)
                         # A class initialiser only declares the constant; it does not act
                         # on it, so it is never the hook target.
@@ -541,36 +653,36 @@ class Dex:
                             queue = self.cast_resume_target(method_index, code_off, owner, name, CAST_RESUME_MARKERS[literal], access)
                             if queue is None:
                                 continue
+                        if queue is None and feature_hits is not None:
+                            for role, marker, prefix in MARKERS:
+                                if literal != marker or role not in MARKER_SIGNATURES or not owner.startswith(prefix.replace('.', '/') + '/'):
+                                    continue
+                                ret, params = self.signature(method_index)
+                                returns, expected = MARKER_SIGNATURES[role]
+                                if ret in returns and (params == expected or (expected is None and len(params) == 1 and params[0].startswith('L'))):
+                                    feature_hits.setdefault(role, set()).add(method_target(owner, name, params))
+                                    if role in FIELD_MARKERS:
+                                        field_role, field_type = FIELD_MARKERS[role]
+                                        fields = {self.field_parts(ins[1]) for ins in self.instructions(code_off)
+                                                  if (ins[0] & 255) == 0x54}
+                                        for cls, typ, field in fields:
+                                            if cls == owner and typ == field_type:
+                                                feature_hits.setdefault(field_role, set()).add(cls.replace('/', '.') + '#' + field)
                         hits.append((literal, owner, name, queue))
         return hits
 
     def mentions(self, code_off, by_index):
-        data = self.d
-        insns_size = struct.unpack_from('<I', data, code_off + 12)[0]
-        p = code_off + 16
-        end = p + insns_size * 2
-        while p + 1 < end:
-            unit = struct.unpack_from('<H', data, p)[0]
-            op = unit & 0xff
-            if op == 0x1a:                      # const-string
-                ref = struct.unpack_from('<H', data, p + 2)[0]
-                if ref in by_index:
-                    return by_index[ref]
-                p += 4
-            elif op == 0x1b:                    # const-string/jumbo
-                ref = struct.unpack_from('<I', data, p + 2)[0]
-                if ref in by_index:
-                    return by_index[ref]
-                p += 6
-            elif op == 0x14:                    # const-wide
-                p += 10
-            elif op in (0x13, 0x15):            # const / const-wide/16
-                p += 4
-            elif op in (0x16, 0x17):            # const-wide/32, const-string-like wide
-                p += 6
-            else:
-                p += 2
-        return None
+        if not by_index:
+            return
+        found = set()
+        for ins in self.instructions(code_off):
+            op = ins[0] & 255
+            if op in (0x1a, 0x1b):
+                ref = ins[1] if op == 0x1a else ins[1] | ins[2] << 16
+                literal = by_index.get(ref)
+                if literal is not None and literal not in found:
+                    found.add(literal)
+                    yield literal
 
 
 def read_manifest(url, size, referer):
@@ -672,7 +784,7 @@ def _element_version_code(data, start, header_size, pool):
 # --------------------------------------------------------------------------- main
 
 
-def records_for(apk_url, apk_size, referer, literals):
+def records_for(apk_url, apk_size, referer, literals, feature_hits):
     """Downloads every dex in parallel and collects the marker hits."""
     cd = central_directory(apk_url, apk_size, referer)
     entries = dex_entries(cd)
@@ -695,7 +807,7 @@ def records_for(apk_url, apk_size, referer, literals):
                 continue
             dex = Dex(data)
             wanted = dex.wanted_strings(set(literals))
-            for literal, owner, method, queue in dex.scan(wanted):
+            for literal, owner, method, queue in dex.scan(wanted, feature_hits):
                 results.setdefault(literal, []).append((owner, method, queue))
 
     for message in failures:
@@ -782,11 +894,54 @@ def add_cast_resume_roles(record, hits, notes):
     record['hooks'].update(roles)
 
 
+def add_feature_roles(record, candidates, notes):
+    for role in sorted(set(MARKER_SIGNATURES) | set(candidates)):
+        targets = candidates.get(role, set())
+        if len(targets) == 1:
+            record['hooks'][role] = next(iter(targets))
+        else:
+            notes.append(f'{role}: expected one target, found {len(targets)}')
+    drawer = ('more.red_dot_bind', 'more.red_dot_row', 'more.red_dot_view')
+    if not all(role in record['hooks'] for role in drawer):
+        for role in drawer:
+            record['hooks'].pop(role, None)
+
+
+def merge_same_apk(record, previous):
+    identity = record.get('apk', {})
+    if not identity.get('md5') or previous.get('apk') != identity:
+        return
+    if previous.get('versionName') != record.get('versionName'):
+        return
+    old_hooks = previous.get('hooks', {})
+    groups = (
+        ('more.red_dot_bind', 'more.red_dot_row', 'more.red_dot_view'),
+        ('search.yuanbao', 'search.yuanbao_view'),
+        ('search.ai_logo', 'search.ai_logo_view'),
+        ('player.music_pet', 'player.music_pet_view'),
+    )
+    for group in groups:
+        if all(old_hooks.get(role) for role in group) and not all(record['hooks'].get(role) for role in group):
+            record['hooks'].update((role, old_hooks[role]) for role in group)
+    grouped = {role for group in groups for role in group}
+    for role, target in old_hooks.items():
+        if role not in grouped:
+            record['hooks'].setdefault(role, target)
+    if previous.get('versionCode', 0) > 0:
+        record['versionCode'] = previous['versionCode']
+
+
 def complete_record(record):
     hooks = record.get('hooks', {})
     roles = ('player.bottom.enqueue', 'player.bottom.type', 'player.bottom.show',
              *CAST_MARKERS.values(), *CAST_RESUME_MARKERS.values(), 'cast.song', 'cast.song_id')
     return all(hooks.get(role) for role in roles)
+
+
+def current_record(record, version, md5):
+    return (complete_record(record) and record.get('extractionRevision') == EXTRACTION_REVISION
+            and record.get('versionName') == version and bool(md5)
+            and record.get('apk', {}).get('md5', '').upper() == md5.upper())
 
 
 def main():
@@ -800,34 +955,37 @@ def main():
     if args.only == 'version':
         return 0
 
-    existing = sorted(p.stem for p in HOSTDB.glob('*.json')) if HOSTDB.is_dir() else []
-    known_names = set()
-    for path in HOSTDB.glob('*.json') if HOSTDB.is_dir() else []:
-        try:
-            record = json.loads(path.read_text())
-            if complete_record(record):
-                known_names.add(record.get('versionName'))
-        except Exception:
-            pass
-    if info['version_name'] in known_names and not args.force:
-        log('already recorded: %s (hostdb %s)' % (info['version_name'], ','.join(existing)))
-        return 0
+    previous = HOSTDB / (info['version_name'] + '.json')
+    if previous.is_file() and not args.force:
+        record = json.loads(previous.read_text())
+        if current_record(record, info['version_name'], info['md5']):
+            log('already recorded: ' + info['version_name'])
+            return 0
 
     literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS) + list(CAST_MARKERS) + list(CAST_RESUME_MARKERS)
-    hits = records_for(info['url'], info['size'], STORE_URL, literals)
+    feature_hits = {}
+    hits = records_for(info['url'], info['size'], STORE_URL, literals, feature_hits)
     # The manifest in this build is not plain binary XML (the first element is a provider,
     # not <manifest>), so versionCode cannot be read reliably. Records are keyed by
     # versionName instead, which the store publishes directly.
     info['versionCode'] = None
 
     notes = []
-    roles = {role: hits.get(literal, []) for role, literal, _ in MARKERS}
+    roles = {
+        role: [hit for hit in hits.get(literal, [])
+               if hit[0].replace('/', '.').startswith(prefix + '.')]
+        for role, literal, prefix in MARKERS if role not in MARKER_SIGNATURES
+    }
     record = build_record(info['version_name'], roles, notes)
+    add_feature_roles(record, feature_hits, notes)
     add_player_queue(record, hits.get(PLAYER_QUEUE_MARKERS[0], []), notes)
     add_cast_roles(record, hits, notes)
     add_cast_resume_roles(record, hits, notes)
     record['version'] = info['version_name']
     record['apk'] = {'size': info['size'], 'md5': info['md5']}
+    if previous.is_file():
+        merge_same_apk(record, json.loads(previous.read_text()))
+    record['extractionRevision'] = EXTRACTION_REVISION
 
     log('resolved roles:')
     for role, value in sorted(record['hooks'].items()):

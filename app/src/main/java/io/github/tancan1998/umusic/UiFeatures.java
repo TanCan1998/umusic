@@ -63,9 +63,12 @@ final class UiFeatures {
             if(!m.enabled("yuanbao"))return c.proceed();
             m.entered("yuanbao");invoke(c.getThisObject(),"u",new Class<?>[]{boolean.class},false);m.hit("yuanbao");return null;
         },"boolean");
-        register("yuanbao",TOP,"p",boolean.class,c->{
+        Method guide=exactMethod(TOP,"p",boolean.class,"boolean");
+        if(guide==null)guide=exactMethod(TOP,"p",boolean.class);
+        if(guide!=null)registerExact("yuanbao",guide,c->{
             if(!m.enabled("yuanbao"))return c.proceed();invoke(c.getThisObject(),"r");m.entered("yuanbao");m.hit("yuanbao");return false;
-        },"boolean");
+        });
+        installPlayerAi(m,m.hostRecord);
         register("coins",PLAYER,"k4","android.widget.FrameLayout",c->{Object r=c.proceed();hide(r,"coins");return r;},PLAYER);
         // Type 3 earning, type 4 ad-VIP/reward, type 6 AI assistant; keep free-mode types 1/2/7.
         boolean dispatcher=register("coins",PLAYER,"b5",void.class,c->{
@@ -88,6 +91,24 @@ final class UiFeatures {
         register("local_vip",menuHeader,"getPayMsgBtn","android.widget.TextView",c->{Object r=c.proceed();hide(r,"local_vip");return r;});
         // Reviewed caller families must be deoptimized too: a hooked callee may be AOT-inlined.
         for(String family:new String[]{MY,alternate,USER_ENTRANCES,menuHeader,TOP,PLAYER,"com.tencent.qqmusic.business.playernew.view.u4","com.tencent.qqmusic.ui.desktopheader.t1","com.tencent.qqmusic.business.playernew.actionsheet.z0"})deoptimizeFamily(family,"coins");
+    }
+
+    private static boolean playerAiInstalled;
+
+    static synchronized void installPlayerAi(Entry m,HostDb.Record record){
+        if(playerAiInstalled)return;
+        String prefix="com.tencent.qqmusic.business.playernew.view.playersong.multimodeentrance.";
+        HostDb.Target target=record==null?null:record.target("player.yuanbao_gate");
+        String owner=target!=null&&target.owner.startsWith(prefix)?target.owner:prefix+"n";
+        String name=target!=null&&owner.equals(target.owner)?target.method:"e";
+        Method gate=exactMethod(owner,name,boolean.class,"int");
+        if(gate!=null && registerExact("yuanbao",gate,c->{
+            if((Integer)c.getArg(0)!=6 || !m.enabled("yuanbao"))return c.proceed();
+            m.entered("yuanbao");m.hit("yuanbao");return false;
+        })){
+            playerAiInstalled=true;
+            deoptimizeFamily(owner,"yuanbao");
+        }
     }
 
     private static void deoptimizeFamily(String family,String feature){
@@ -256,16 +277,25 @@ final class UiFeatures {
         module.expected(f);
         String role=Entry.roleKey(f,name,args.length);
         Method method=module.resolveHookFor(role,owner,name,ret,args);
-        if(method==null){module.warning(f,owner.getName()+"#"+name,new NoSuchMethodException("no matching overload"));return false;}
+        if(method==null || method.getReturnType()!=ret){module.warning(f,owner.getName()+"#"+name,new NoSuchMethodException("no matching overload"));return false;}
+        if(!bind(f,method,body))return false;
+        module.rememberHook(role,method);
+        return true;
+    }
+
+    static boolean registerExact(String feature,Method method,Work body){
+        module.expected(feature);
+        return bind(feature,method,body);
+    }
+
+    static boolean bind(String feature,Method method,Work body){
+        String target=method.getDeclaringClass().getName()+"-"+method.getName();
         try{
-            if(method.getReturnType()!=ret)throw new NoSuchMethodException("return mismatch");
-            module.hook(method).setId("umusic-ui-"+owner.getName()+"-"+name).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);
-            module.rememberHook(role,method);
-            module.installed(f);
-            // Registration already increments the installed counter, so no extra log is needed.
+            module.hook(method).setId("umusic-ui-"+target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(body::run);
+            module.installed(feature);
             try{module.deoptimize(method);}catch(Throwable ignored){}
             return true;
-        }catch(Throwable t){module.warning(f,owner.getName()+"#"+name,t);return false;}
+        }catch(Throwable t){module.warning(feature,target,t);return false;}
     }
 
     /**
@@ -339,11 +369,15 @@ final class UiFeatures {
         return sb.append(')').toString();
     }
     static boolean hasMethod(String owner,String name,Class<?> result,String...args){
+        return exactMethod(owner,name,result,args)!=null;
+    }
+    static Method exactMethod(String owner,String name,Class<?> result,String...args){
         try{
             Class<?>[] types=new Class<?>[args.length];
             for(int i=0;i<args.length;i++)types[i]=type(args[i]);
-            return type(owner).getDeclaredMethod(name,types).getReturnType()==result;
-        }catch(ReflectiveOperationException|LinkageError unavailable){return false;}
+            Method method=type(owner).getDeclaredMethod(name,types);
+            return method.getReturnType()==result?method:null;
+        }catch(ReflectiveOperationException|LinkageError unavailable){return null;}
     }
     /**
      * Resolves the holder class for a role by the method it declares.

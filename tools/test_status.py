@@ -8,10 +8,6 @@ src=scope['src'];files=scope['files']
 src('io.github.tancan1998.umusic.StatusTest','''package io.github.tancan1998.umusic;public class StatusTest{
 static void check(boolean b,String s){if(!b)throw new AssertionError(s);}static String text(String f,int i,int e,boolean on,long h){return StatusText.format(f,i,e,on,h,"今日已签到",1);}
 public static void main(String[] args){
-check(StatusText.startupNotice(true,true).contains("已加载"),"startup success when enabled");
-check(StatusText.startupNotice(false,true)==null,"silent startup when a feature works");
-String unavailable=StatusText.startupNotice(false,false);
-check(unavailable.contains("所有功能均不可用")&&unavailable.equals(StatusText.startupNotice(true,false)),"all hooks unavailable always warns");
 check(text("search_ads",7,7,true,0).equals("可用"),"registered but no interception");
 check(text("search_ads",7,7,true,1).equals("已拦截"),"actual intercept");
 check(text("search_ads",6,7,false,9).equals("未启用"),"disabled despite old hits");

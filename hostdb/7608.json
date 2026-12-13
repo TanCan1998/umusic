@@ -1,0 +1,18 @@
+{
+  "schema": 2,
+  "versionCode": 7608,
+  "versionName": "20.9.8.8",
+  "source": "generated",
+  "verified": false,
+  "createdAt": 0,
+  "hooks": {
+    "search.hot_ad": "com.tencent.qqmusic.fragment.search.q#i1",
+    "search.yuanbao": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#P4",
+    "search.ai_logo": "com/tencent/qqmusic/fragment/search/OnlineSearchFragment#E5"
+  },
+  "version": "20.9.8.8",
+  "apk": {
+    "size": 197940734,
+    "md5": "F5BA70342D9CB76D57C656F562A2AC30"
+  }
+}

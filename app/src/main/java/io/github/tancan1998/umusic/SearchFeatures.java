@@ -1,5 +1,7 @@
 package io.github.tancan1998.umusic;
 
+import android.os.Bundle;
+import android.text.SpannableString;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
@@ -11,41 +13,57 @@ final class SearchFeatures {
     private static final String BANNER="com.tencent.qqmusic.business.ad.search.banner.k";
     private static final String EASTER="com.tencent.qqmusic.business.ad.search.b";
 
-    /**
-     * The AI entrance is hidden by turning its view off, never by skipping the method that
-     * creates it.
-     *
-     * <p>The obfuscated name neither survives releases nor keeps its meaning. On 20.9.8.8
-     * {@code U4()} wires the search box — IME options, text watchers, paste listener — and
-     * the entrance is built in {@code P4()}; on 21.0.5.8 the two swapped roles. Returning
-     * early at the older name therefore removed the entire search input on that build, which
-     * is issue #3. Both names are hooked and both only proceed then hide, so a build where
-     * the mapping moved still gets a working search box and, at worst, one visible button.
-     */
-    private static final String[] YUANBAO_NAMES={"U4","P4"};
+    private static final String YUANBAO = "yuanbao";
+    private static final String BLANK_HINT = "search_blank_hint";
+    private static final String RECOMMEND_HINT = "home_search_hint";
+    private static final java.util.Set<String> installedAi = new java.util.HashSet<>();
+
+    static void installAi(Entry module, HostDb.Record record){
+        installAiRole(module, record, "search.yuanbao", "C0", new String[]{"U4", "P4"});
+        installAiRole(module, record, "search.ai_logo", "E0", new String[]{"E5"}, "boolean");
+    }
+
+    private static synchronized void installAiRole(Entry module, HostDb.Record record, String role,
+            String field, String[] fallbacks, String... args){
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        if(record != null){
+            HostDb.Target target = HostDb.Target.decode(record.hooks.get(role));
+            if(target != null && ONLINE.equals(target.owner))names.add(target.method);
+        }
+        if(names.isEmpty() || !UiFeatures.hasMethod(ONLINE,names.iterator().next(),void.class,args)){
+            names.addAll(java.util.Arrays.asList(fallbacks));
+        }
+        HostDb.Target view = record==null ? null : HostDb.Target.decode(record.hooks.get(role+"_view"));
+        String viewField = view!=null && ONLINE.equals(view.owner) ? view.method : field;
+        for(String name:names){
+            String hook = role + '/' + name;
+            Method method = UiFeatures.exactMethod(ONLINE,name,void.class,args);
+            if(installedAi.contains(hook) || method == null)continue;
+            // The same obfuscated name can initialize the search box on another build.
+            // Let the original method finish and hide only the confirmed assistant view.
+            if(UiFeatures.registerExact(YUANBAO,method,chain->{
+                Object result = chain.proceed();
+                try{UiFeatures.hide(UiFeatures.field(chain.getThisObject(),viewField),YUANBAO);}
+                catch(NoSuchFieldException ignored){}
+                return result;
+            }))installedAi.add(hook);
+        }
+    }
 
     static void install(Entry m,ClassLoader cl){
-        java.util.Set<String> names=new java.util.LinkedHashSet<>(java.util.Arrays.asList(YUANBAO_NAMES));
-        String recorded=m.recordedMethod("search.yuanbao",ONLINE);
-        if(recorded!=null&&!recorded.isEmpty())names.add(recorded);
-        for(String name:names){
-            UiFeatures.register("yuanbao",ONLINE,name,void.class,c->{
-                Object page=c.getThisObject();
-                Object result=c.proceed();
-                if(m.enabled("yuanbao")){m.entered("yuanbao");hideEntrance(page);m.hit("yuanbao");}
-                return result;
-            });
-        }
-        // E5 paints the assistant logo above the search box. PAG animation only starts once
-        // the original body has run, so the hook lets it through and hides the view after.
-        // The older build declares E5()V for unrelated feedback layout work; the boolean in
-        // the signature already keeps that method from matching.
-        UiFeatures.registerRecorded("search.ai_logo","yuanbao",ONLINE,"E5",void.class,c->{
-            Object page=c.getThisObject();
-            Object result=c.proceed();
-            if(m.enabled("yuanbao")){m.entered("yuanbao");hideLogo(page);m.hit("yuanbao");}
+        installAi(m,m.hostRecord);
+        String direct = "com.tencent.qqmusic.fragment.search.view.SearchDirectSongNewView";
+        String item = "com.tencent.qqmusic.business.online.response.gson.SearchResultBodyDirectItemGson";
+        Method aiResponse = UiFeatures.exactMethod(direct,"setupAiResponseArea",void.class,item);
+        if(aiResponse != null)UiFeatures.registerExact(YUANBAO,aiResponse,chain->{
+            Object result = chain.proceed();
+            Object holder = UiFeatures.field(chain.getThisObject(),"e");
+            if(holder!=null)UiFeatures.hide(UiFeatures.invoke(holder,"a"),YUANBAO);
             return result;
-        },"boolean");
+        });
+        installSearchOptions(m);
+        m.expected(BLANK_HINT);
+        installHintText(m,m.hostRecord,cl);
         // The hot-word page shows its ad from i1(boolean); that is the call to skip. Older
         // builds routed the same decision through j1, so both shapes are attempted and the
         // first that exists wins.
@@ -91,13 +109,64 @@ final class SearchFeatures {
         }catch(Throwable t){m.warning("search_ads",owner+" caller deopt",t);}
     }
 
-    /** Hides the assistant button both host builds build into {@code C0}. */
-    private static void hideEntrance(Object page){
-        try{Object view=UiFeatures.field(page,"C0");if(view!=null)UiFeatures.hide(view,"yuanbao");}catch(Throwable ignored){}
+    private static void installSearchOptions(Entry module){
+        UiFeatures.register("search_shortcuts", "com.tencent.qqmusic.fragment.search.view.SearchFunctionView",
+                "setData", void.class, chain->{
+                    Object result = chain.proceed();
+                    UiFeatures.hide(chain.getThisObject(), "search_shortcuts");
+                    return result;
+                }, "java.util.List");
+        UiFeatures.register("search_hot_words", "com.tencent.qqmusic.fragment.search.view.SearchHotWordView",
+                "setData", void.class, chain->{
+                    Object result = chain.proceed();
+                    UiFeatures.hide(chain.getThisObject(), "search_hot_words");
+                    return result;
+                }, "java.util.List", "int", "boolean");
+        UiFeatures.register(BLANK_HINT, ONLINE, "initData", void.class, chain->{
+            if(!(chain.getArg(0) instanceof Bundle source))return chain.proceed();
+            boolean blank = module.enabled(BLANK_HINT);
+            if(!blank && !module.enabled(RECOMMEND_HINT))return chain.proceed();
+            Bundle cleaned = new Bundle(source);
+            cleaned.remove("BUNDLE_CURRENT_INPUT_HINTS");
+            cleaned.remove("BUNDLE_AI_AGENT_SEARCH_HINT");
+            if(blank){module.entered(BLANK_HINT);module.hit(BLANK_HINT);}
+            return chain.proceed(new Object[]{cleaned});
+        }, "android.os.Bundle");
+
     }
 
-    /** Hides the PAG logo both assistant builds paint into {@code E0}. */
-    private static void hideLogo(Object page){
-        try{Object view=UiFeatures.field(page,"E0");if(view!=null)UiFeatures.hide(view,"yuanbao");}catch(Throwable ignored){}
+    static void installResolved(Entry module,HostDb.Record record,ClassLoader loader){
+        installAi(module,record);
+        installHintText(module,record,loader);
+    }
+
+    private static boolean hintInstalled;
+
+    private static synchronized void installHintText(Entry module,HostDb.Record record,ClassLoader loader){
+        if(hintInstalled)return;
+        String hintItem = "com.tencent.qqmusic.business.online.response.gson.SearchResultHintItemGson";
+        HostDb.Target target=record==null?null:HostDb.Target.decode(record.hooks.get("search.hint_text"));
+        try{
+            Class<?> page = Class.forName(ONLINE,false,loader);
+            Class<?> parameter = Class.forName(hintItem,false,loader);
+            Method hint = null;
+            for(Method method:page.getDeclaredMethods()){
+                if(Modifier.isStatic(method.getModifiers()) || method.getReturnType()!=SpannableString.class
+                        || method.getParameterCount()!=1 || method.getParameterTypes()[0]!=parameter)continue;
+                if(target!=null && ONLINE.equals(target.owner) && !method.getName().equals(target.method))continue;
+                if(hint!=null)throw new NoSuchMethodException("ambiguous search hint");
+                hint = method;
+            }
+            if(hint==null)throw new NoSuchMethodException("search hint");
+            hintInstalled=UiFeatures.bind(BLANK_HINT, hint, chain->{
+                module.entered(BLANK_HINT);
+                if(!module.enabled(BLANK_HINT))return chain.proceed();
+                module.hit(BLANK_HINT);
+                return new SpannableString("");
+            });
+        }catch(ReflectiveOperationException | LinkageError error){
+            if(record==null && target==null)return;
+            module.warning(BLANK_HINT, ONLINE + " search hint", error);
+        }
     }
 }

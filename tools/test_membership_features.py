@@ -25,6 +25,7 @@ source('com.tencent.qqmusic.business.playernew.vipguide.s','''package com.tencen
 source('com.tencent.qqmusicplayerprocess.audio.supersound.AepEffect','package com.tencent.qqmusicplayerprocess.audio.supersound;public class AepEffect {}')
 source('com.tencent.qqmusic.activity.soundfx.supersound.kuikly.u6','''package com.tencent.qqmusic.activity.soundfx.supersound.kuikly;public class u6 {public boolean V(com.tencent.qqmusicplayerprocess.audio.supersound.AepEffect e,android.app.Activity a,String s){return false;}}''')
 source('com.tencent.qqmusic.activity.soundfx.supersound.rights.g','''package com.tencent.qqmusic.activity.soundfx.supersound.rights;public abstract class g {public static final class d extends g {public d(){}}}''')
+source('rx.Observable','package rx;public class Observable {public final Object value;public Observable(Object v){value=v;}public static Observable just(Object v){return new Observable(v);}}')
 source('rx.d','''package rx;public class d {public final Object value;public d(Object v){value=v;}public static d a0(Object v){return new d(v);}}''')
 source('com.tencent.qqmusic.activity.soundfx.supersound.rights.SoundEffectRightsManager','''package com.tencent.qqmusic.activity.soundfx.supersound.rights;public class SoundEffectRightsManager {public int originals;public rx.d R(int t,int id){originals++;return rx.d.a0(null);}public g e0(int t,int id){originals++;return null;}}''')
 source('com.tencent.qqmusic.activity.soundfx.TestCaller','''package com.tencent.qqmusic.activity.soundfx;public class TestCaller {public static Object call(java.util.concurrent.Callable<Object> c)throws Exception{return c.call();}}''')
@@ -42,8 +43,8 @@ public class MembershipContractTest {
   m.master=false;check(!(Boolean)query(m)&&!(Boolean)soundQuery(m),"master off restores all user results");m.master=true;m.flags.put("sound_effects",true);
   a user=new a();for(String name:new String[]{"n2","L1","i2","j2"})check((Boolean)m.invoke(user,a.class,name,new Class[0]),"direct user model "+name);
   SoundEffectRightsManager mgr=new SoundEffectRightsManager();Class<?>[] ids={int.class,int.class};
-  Object sync=m.invoke(mgr,SoundEffectRightsManager.class,"e0",ids,1,2);Object async=m.invoke(mgr,SoundEffectRightsManager.class,"R",ids,1,2);check(sync instanceof g.d&&((rx.d)async).value instanceof g.d,"proper host success and Rx payload");check(mgr.originals==0,"enabled bypasses original network/trial entry");
-  m.flags.put("sound_effects",false);check(m.invoke(mgr,SoundEffectRightsManager.class,"e0",ids,1,2)==null,"sync off fallback");check(((rx.d)m.invoke(mgr,SoundEffectRightsManager.class,"R",ids,1,2)).value==null&&mgr.originals==2,"Rx off fallback");
+  Object sync=m.invoke(mgr,SoundEffectRightsManager.class,"e0",ids,1,2);Object async=m.invoke(mgr,SoundEffectRightsManager.class,"R",ids,1,2);check(sync instanceof g.d&&async.getClass().getField("value").get(async) instanceof g.d,"proper host success and Rx payload");check(mgr.originals==0,"enabled bypasses original network/trial entry");
+  m.flags.put("sound_effects",false);check(m.invoke(mgr,SoundEffectRightsManager.class,"e0",ids,1,2)==null,"sync off fallback");check(async.getClass().getField("value").get(m.invoke(mgr,SoundEffectRightsManager.class,"R",ids,1,2))==null&&mgr.originals==2,"Rx off fallback");
   com.tencent.qqmusic.dialog.vipremind.f dialog=new com.tencent.qqmusic.dialog.vipremind.f();Class<?>[] params={String.class,com.tencent.qqmusic.dialog.universal.response.c.class,String.class,com.tencent.qqmusiccommon.xray.dialog.b.class};
   m.invoke(dialog,dialog.getClass(),"q",params,"{}",new com.tencent.qqmusic.dialog.universal.response.c(),"id",null);check(dialog.shown==0,"popup suppressed");m.flags.put("vip_popup",false);m.invoke(dialog,dialog.getClass(),"q",params,"{}",new com.tencent.qqmusic.dialog.universal.response.c(),"id",null);check(dialog.shown==1,"popup off fallback");
   check((Boolean)m.invoke(new com.tencent.qqmusic.business.playernew.vipguide.s(),com.tencent.qqmusic.business.playernew.vipguide.s.class,"x",new Class[]{boolean.class},true),"trial dialog off fallback");
@@ -58,4 +59,10 @@ with tempfile.TemporaryDirectory(prefix='umusic-membership-') as directory:
  real=work/'io/github/tancan1998/umusic/MembershipFeatures.java';real.write_text((ROOT/'app/src/main/java/io/github/tancan1998/umusic/MembershipFeatures.java').read_text())
  classes=work/'classes';classes.mkdir()
  subprocess.run(['javac','-encoding','UTF-8','-d',str(classes)]+[str(work/n) for n in files]+[str(real)],check=True,capture_output=True,text=True)
+ subprocess.run(['java','-cp',str(classes),'io.github.tancan1998.umusic.MembershipContractTest'],check=True)
+
+ rights=work/'com/tencent/qqmusic/activity/soundfx/supersound/rights/SoundEffectRightsManager.java'
+ rights.write_text(rights.read_text().replace('rx.d R', 'rx.Observable R').replace('rx.d.a0(', 'rx.Observable.just('))
+ (classes/'rx/d.class').unlink()
+ subprocess.run(['javac','-cp',str(classes),'-d',str(classes),str(rights)],check=True)
  subprocess.run(['java','-cp',str(classes),'io.github.tancan1998.umusic.MembershipContractTest'],check=True)

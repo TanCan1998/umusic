@@ -42,18 +42,23 @@ final class HostSettings {
     private record Row(String key,String title) {}
     private record Group(String title,Row... rows) {}
     private static final Group[] GROUPS={
-            new Group("通用",new Row("enabled","U 音总开关"),new Row("startup_toast","显示启动提示")),
-            new Group("播放与设备",new Row("cast_sync","同步设备投放播放状态"),new Row("sound_effects","解锁本地音效")),
+            new Group("通用",new Row("enabled","U 音总开关")),
+            new Group("播放与设备",new Row("cast_sync","同步设备投放播放状态"),new Row("sound_effects","解锁本地音效"),
+                    new Row("player_share_guide","隐藏播放页分享引导"),new Row("player_music_pet","隐藏播放页音乐宠物"),
+                    new Row("player_live_guide","隐藏播放页直播引导")),
             new Group("广告与推广",new Row("splash","跳过开屏广告"),new Row("shake","禁止广告摇一摇"),
                     new Row("mask","隐藏广告蒙层"),new Row("player_ads","拦截播放器广告"),
                     new Row("minibar_promo","隐藏迷你播放器音效推广"),new Row("home_promo","隐藏首页运营推广"),
                     new Row("mine","净化我的页广告"),new Row("search_ads","去除搜索页广告"),
+                    new Row("comment_ads","屏蔽评论区广告"),
                     new Row("audio_ads","拦截电台与长音频广告"),new Row("recognize_ads","拦截听歌识曲广告"),
                     new Row("car_ads","拦截车载推广弹窗")),
             new Group("界面与入口",new Row("home_search_hint","隐藏首页搜索推荐词"),
+                    new Row("search_blank_hint","清空搜索框提示文字"),new Row("search_hot_words","隐藏搜索页热词"),
+                    new Row("search_shortcuts","隐藏搜索页快捷入口"),
                     new Row("home_extra_tabs","隐藏首页金币、AI 作歌与刷歌标签"),new Row("home_coin_badge","隐藏首页金币红点"),
                     new Row("coins","去除金币与领现金入口"),new Row("mine_pull_coins","屏蔽我的页下拉金币入口"),
-                    new Row("yuanbao","关闭元宝入口")),
+                    new Row("yuanbao","关闭元宝入口"),new Row("more_red_dot","屏蔽更多页小红点")),
             new Group("会员与签到",new Row("local_vip","解锁本地会员"),new Row("vip_popup","去除开通会员弹窗"),
                     new Row("earning_promo","拦截赚会员引导"),new Row("sign_promo","拦截签到福利弹窗"),
                     new Row("auto_sign","自动签到与领奖"))
@@ -397,7 +402,7 @@ final class HostSettings {
                 if("auto_sign".equals(row.key())){
                     JSONObject tasks=report.optJSONObject("signTasks");
                     if(tasks==null)continue;
-                    boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(row.key(),true);
+                    boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(row.key(),Entry.defaultEnabled(row.key()));
                     for(java.util.Iterator<String> it=tasks.keys();it.hasNext();){
                         String name=it.next();
                         String value=enabled?tasks.optString(name,"未执行"):"未启用";
@@ -425,7 +430,7 @@ final class HostSettings {
     private String status(String key,SharedPreferences prefs,JSONObject report){
         JSONObject stat=report.optJSONObject(key);
         if(stat==null)return null;
-        boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(key,true);
+        boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(key,Entry.defaultEnabled(key));
         if("cast_sync".equals(key))return !enabled?"未启用":
                 "compatible".equals(stat.optString("status"))?"宿主适配就绪":"当前版本未适配";
         return StatusText.format(key,stat.optInt("installed"),stat.optInt("expected"),enabled,stat.optLong("hits"),
@@ -436,7 +441,7 @@ final class HostSettings {
         Object listener=Proxy.newProxyInstance(switcherClass.getClassLoader(),new Class<?>[]{switcherClass},
                 (proxy,m,args)->{
                     switch(m.getName()){
-                        case "isSwitchOn":return prefs.getBoolean(key,true);
+                        case "isSwitchOn":return prefs.getBoolean(key,Entry.defaultEnabled(key));
                         case "onSwitchStatusChange":
                             prefs.edit().putBoolean(key,(Boolean)args[0]).apply();
                             if("cast_sync".equals(key)||"enabled".equals(key))module.updateCastPreference();
@@ -448,7 +453,7 @@ final class HostSettings {
                     }
                 });
         settingSetSwitch.invoke(setting,listener);
-        settingSetSwitchOn.invoke(setting,prefs.getBoolean(key,true));
+        settingSetSwitchOn.invoke(setting,prefs.getBoolean(key,Entry.defaultEnabled(key)));
     }
 
     private Object builder(Context ctx,String title,int type,Object tag,View.OnClickListener click)throws Exception{
