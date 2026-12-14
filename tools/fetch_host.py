@@ -206,7 +206,26 @@ def detect():
         else:
             log(f'store version metadata found at {url}')
             return info
-    raise SystemExit('store pages did not provide valid QQ Music APK metadata')
+    try:
+        version = detect_from_music_site(headers)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'no official source provided usable QQ Music metadata: {error}') from error
+    log(f'QQ Music download page reports Android {version}')
+    try:
+        return recorded_build(version)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'QQ Music {version} needs APK metadata from the store: {error}') from error
+
+
+def detect_from_music_site(headers):
+    html, status, _ = _curl('https://y.qq.com/download/download.html', headers)
+    if status != 200:
+        raise ValueError(f'QQ Music download page returned HTTP {status}')
+    match = re.search(r'<h3[^>]*>\s*Android Phone\s*<span[^>]*>\s*最新版\s*[:：]\s*'
+                      r'([0-9]+(?:\.[0-9]+)+)\s*</span>', html.decode('utf-8', 'replace'))
+    if not match:
+        raise ValueError('missing Android version on the QQ Music download page')
+    return match.group(1)
 
 
 def detect_from_store(url, headers):
