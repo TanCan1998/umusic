@@ -38,4 +38,32 @@ with (patch.object(fetch_host, '_cookies', return_value=None),
     else:
         raise AssertionError('accepted a truncated response')
 
-print('PASS: rejects stale ranges, full responses and truncated bodies')
+with (patch.object(fetch_host, '_cookies', return_value=None),
+      patch.object(fetch_host, '_curl', return_value=(b'unavailable', 567, b'')) as request):
+    try:
+        read_range()
+    except fetch_host.ApkReadError as error:
+        assert 'HTTP 567' in str(error)
+    else:
+        raise AssertionError('accepted HTTP 567')
+    request.assert_called_once()
+
+md5 = '11071471FD039049E233EC25F126B4D4'
+info = {'url': fetch_host.download_url(md5), 'size': 213115764, 'md5': md5}
+
+
+def scan(url, size, referer, literals, feature_hits, cache_dir):
+    if 'imtt2.dd.qq.com' in url:
+        feature_hits['partial'] = []
+        raise fetch_host.ApkReadError('HTTP 567')
+    assert 'imtt.dd.qq.com' in url
+    assert not feature_hits
+    return {'complete': []}
+
+
+with patch.object(fetch_host, 'records_for', side_effect=scan) as extract:
+    assert fetch_host.extract_from_cdn(info, []) == ({'complete': []}, {})
+    assert extract.call_count == 2
+    assert extract.call_args_list[0].args[-1] != extract.call_args_list[1].args[-1]
+
+print('PASS: validates ranges, switches CDN on HTTP 567 and discards partial results')

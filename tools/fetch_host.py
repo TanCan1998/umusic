@@ -116,7 +116,11 @@ def log(msg):
     print(msg, flush=True)
 
 
-_COOKIES = {'value': None}
+_COOKIES = {}
+
+
+class ApkReadError(OSError):
+    """The CDN did not provide a readable APK."""
 
 
 def _curl(url, headers):
@@ -132,20 +136,17 @@ def _curl(url, headers):
     return body, int(status), content_range.strip()
 
 
-def _cookies(fresh=False):
-    """The bot-challenge cookies, solved once and reused for the rest of the run."""
-    if _COOKIES['value'] is not None and not fresh:
-        return _COOKIES['value']
-    # The challenge comes from the CDN host, not the store page, so ask the file itself for
-    # one; a one-byte range is enough to trigger it and costs nothing when it is not needed.
-    url = _COOKIES.get('url') or STORE_URL
+def _cookies(url, fresh=False):
+    """Reuse the challenge result for this CDN URL."""
+    if url in _COOKIES and not fresh:
+        return _COOKIES[url]
     body, status, _ = _curl(url, ['User-Agent: %s' % UA, 'Accept: */*', 'Range: bytes=0-0'])
     if not cdn_challenge.looks_like_challenge(body):
         if status == 206:
-            _COOKIES['value'] = []
+            _COOKIES[url] = []
         return None
     pairs = cdn_challenge.solve(body)
-    _COOKIES['value'] = pairs
+    _COOKIES[url] = pairs
     return pairs
 
 
@@ -156,7 +157,6 @@ def byte_range(url, start, end, referer):
     takes one Node run and the cookies then last for the rest of the download, so a range read
     normally costs a single request.
     """
-    _COOKIES['url'] = url
     headers_range = 'Range: bytes=%d-%d' % (start, end)
     base = ['Referer: %s' % referer, 'User-Agent: %s' % UA, 'Accept: */*',
             'Accept-Encoding: identity', 'Cache-Control: no-cache', headers_range]
@@ -167,7 +167,7 @@ def byte_range(url, start, end, referer):
     range_url = f'{url}{separator}hostdb_range={start}-{end}'
     refresh_cookies = False
     for attempt in range(3):
-        pairs = _cookies(fresh=refresh_cookies)
+        pairs = _cookies(url, fresh=refresh_cookies)
         headers = list(base)
         if pairs:
             headers.append('Cookie: %s' % cdn_challenge.cookie_header(pairs))
@@ -180,11 +180,13 @@ def byte_range(url, start, end, referer):
         reason = ('CDN challenge' if refresh_cookies else
                   f'HTTP {status}, Content-Range {content_range!r}, {len(body)} bytes')
         error = f'range {start}-{end}: {reason}'
+        if status == 567 and not refresh_cookies:
+            raise ApkReadError(error)
         if attempt < 2:
             wait = 3 * (2 ** attempt)
             log(f'{error}; retrying in {wait}s')
             time.sleep(wait)
-    raise OSError(error)
+    raise ApkReadError(error)
 
 
 # --------------------------------------------------------------------------- store
@@ -264,14 +266,14 @@ def central_directory(url, size, referer):
     for attempt in range(4):
         try:
             tail = byte_range(url, max(0, size - 65536), size - 1, referer)
-        except OSError:
-            tail = b''
+        except OSError as error:
+            raise ApkReadError(f'cannot read ZIP tail: {error}') from error
         if tail.rfind(b'PK\x05\x06') >= 0:
             break
         log('retry central directory tail (%d)' % (attempt + 1))
     eocd = tail.rfind(b'PK\x05\x06')
     if eocd < 0:
-        raise SystemExit('end of central directory not found')
+        raise ApkReadError('end of central directory not found')
     cd_size = struct.unpack_from('<I', tail, eocd + 12)[0]
     cd_off = struct.unpack_from('<I', tail, eocd + 16)[0]
     body = byte_range(url, cd_off, cd_off + cd_size - 1, referer)
@@ -329,14 +331,14 @@ def ranged(url, start, end, referer):
     return b''.join(parts)
 
 
-def read_dex(url, entry, referer):
+def read_dex(url, entry, referer, cache_dir):
     """Pulls one dex, reusing a cached copy when the same build was fetched before.
 
     A full run moves ~87 MB over a rate-limited link, so the cache matters while iterating
     on the analysis itself.
     """
     name, lho, csize, usize, method = entry
-    cache = CACHE / 'dex' / name
+    cache = cache_dir / name
     if cache.is_file() and cache.stat().st_size == usize:
         return name, cache.read_bytes()
     head = ranged(url, lho, lho + 64, referer)
@@ -799,7 +801,7 @@ def _element_version_code(data, start, header_size, pool):
 # --------------------------------------------------------------------------- main
 
 
-def records_for(apk_url, apk_size, referer, literals, feature_hits):
+def records_for(apk_url, apk_size, referer, literals, feature_hits, cache_dir):
     """Downloads every dex in parallel and collects the marker hits."""
     cd = central_directory(apk_url, apk_size, referer)
     entries = dex_entries(cd)
@@ -810,7 +812,7 @@ def records_for(apk_url, apk_size, referer, literals, feature_hits):
 
     def worker(entry):
         try:
-            name, data = read_dex(apk_url, entry, referer)
+            name, data = read_dex(apk_url, entry, referer, cache_dir)
             return name, data, None
         except Exception as err:                # keep going: one bad dex must not stop us
             return entry[0], None, err
@@ -828,8 +830,27 @@ def records_for(apk_url, apk_size, referer, literals, feature_hits):
     for message in failures:
         log('warning: %s' % message)
     if not entries or failures:
-        raise ValueError(f"incomplete DEX scan: {len(failures)} failures in {len(entries)} entries")
+        raise ApkReadError(f'incomplete DEX scan: {len(failures)} failures in {len(entries)} entries')
     return results
+
+
+def extract_from_cdn(info, literals):
+    primary = info['url']
+    alternate = download_url(info['md5']).replace('://imtt2.dd.qq.com/', '://imtt.dd.qq.com/')
+    urls = (primary,) if primary == alternate else (primary, alternate)
+    for index, url in enumerate(urls):
+        host = url.split('/')[2]
+        log(f'Extracting APK from {host}')
+        cache_dir = CACHE / 'dex' / info['md5'] / host
+        feature_hits = {}
+        try:
+            hits = records_for(url, info['size'], STORE_URL, literals, feature_hits, cache_dir)
+        except OSError as error:
+            if index + 1 == len(urls):
+                raise
+            log(f'{host}: {error}; retrying extraction from alternate CDN')
+        else:
+            return hits, feature_hits
 
 
 def build_record(version_name, roles, notes):
@@ -979,8 +1000,7 @@ def main():
             return 0
 
     literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS) + list(CAST_MARKERS) + list(CAST_RESUME_MARKERS)
-    feature_hits = {}
-    hits = records_for(info['url'], info['size'], STORE_URL, literals, feature_hits)
+    hits, feature_hits = extract_from_cdn(info, literals)
     # The manifest in this build is not plain binary XML (the first element is a provider,
     # not <manifest>), so versionCode cannot be read reliably. Records are keyed by
     # versionName instead, which the store publishes directly.
