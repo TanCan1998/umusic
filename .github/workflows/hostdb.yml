@@ -79,7 +79,7 @@ jobs:
             tail -40 /tmp/extract.txt
             exit 1
           }
-          tail -20 /tmp/extract.txt
+          tail -40 /tmp/extract.txt
           test -n "$VERSION"
           PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "$UMUSIC_CACHE/$VERSION.json" "$VERSION" "$APK_MD5"
           cp -- "$UMUSIC_CACHE/$VERSION.json" "hostdb/$VERSION.json"
