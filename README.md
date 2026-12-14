@@ -3,7 +3,11 @@
 [![Android CI](https://github.com/TanCan1998/umusic/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TanCan1998/umusic/actions/workflows/build.yml)
 [![Host database](https://github.com/TanCan1998/umusic/actions/workflows/hostdb.yml/badge.svg?branch=main)](https://github.com/TanCan1998/umusic/actions/workflows/hostdb.yml)
 [![Latest release](https://img.shields.io/github/v/release/TanCan1998/umusic?style=flat-square&logo=github)](https://github.com/TanCan1998/umusic/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/TanCan1998/umusic/total?style=flat-square&logo=github&label=downloads&cacheSeconds=600)](https://github.com/TanCan1998/umusic/releases)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/TanCan1998/umusic?style=flat-square&logo=github&label=stars&cacheSeconds=600)](https://github.com/TanCan1998/umusic/stargazers)
+[![Forks](https://img.shields.io/github/forks/TanCan1998/umusic?style=flat-square&logo=github&label=forks&cacheSeconds=600)](https://github.com/TanCan1998/umusic/forks)
+[![Last commit](https://img.shields.io/github/last-commit/TanCan1998/umusic?style=flat-square&logo=git&label=last%20commit)](https://github.com/TanCan1998/umusic/commits/main)
 
 当前版本 **1.13**，内部版本码 24。补齐元宝屏蔽，修复播放页底部轮播广告与本地音效兼容，新增更多页小红点屏蔽。
 
