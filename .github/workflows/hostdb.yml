@@ -15,6 +15,10 @@ on:
         description: 'Re-extract even when the version is already recorded'
         type: boolean
         default: false
+      version:
+        description: 'Optional known QQ Music version to re-extract using its hostdb APK metadata'
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -34,14 +38,17 @@ jobs:
         with:
           node-version: '22.14.0'
 
-      - name: Solve the publish CDN challenge once
-        run: node --version
-
       - name: Detect the newest build
         id: detect
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          python3 tools/fetch_host.py --only version | tee /tmp/detect.txt
+          args=()
+          if [ -n "$REQUESTED_VERSION" ]; then
+            args+=(--version "$REQUESTED_VERSION")
+          fi
+          python3 tools/fetch_host.py --only version "${args[@]}" | tee /tmp/detect.txt
           version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
           md5=$(sed -n 's/^newest: .* md5=\([0-9A-Fa-f]*\)$/\1/p' /tmp/detect.txt)
           test -n "$version" && test -n "$md5"
@@ -56,14 +63,19 @@ jobs:
           fi
 
       - name: Extract hook points
-        if: steps.detect.outputs.known == 'false' || inputs.force
+        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
         env:
           VERSION: ${{ steps.detect.outputs.version }}
           APK_MD5: ${{ steps.detect.outputs.md5 }}
+          REQUESTED_VERSION: ${{ inputs.version }}
           UMUSIC_CACHE: ${{ runner.temp }}/hostdb-cache
         run: |
           set -euo pipefail
-          python3 tools/fetch_host.py --force > /tmp/extract.txt 2>&1 || {
+          args=(--force)
+          if [ -n "$REQUESTED_VERSION" ]; then
+            args+=(--version "$REQUESTED_VERSION")
+          fi
+          python3 tools/fetch_host.py "${args[@]}" > /tmp/extract.txt 2>&1 || {
             tail -40 /tmp/extract.txt
             exit 1
           }
@@ -73,13 +85,13 @@ jobs:
           cp -- "$UMUSIC_CACHE/$VERSION.json" "hostdb/$VERSION.json"
 
       - name: Record the build
-        if: steps.detect.outputs.known == 'false' || inputs.force
+        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
         run: |
           set -euo pipefail
           git status --short hostdb/
 
       - name: Commit and push
-        if: steps.detect.outputs.known == 'false' || inputs.force
+        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
         env:
           VERSION: ${{ steps.detect.outputs.version }}
         run: |

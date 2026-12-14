@@ -243,10 +243,26 @@ def detect():
     # The store sometimes leaves download_url empty while still publishing the md5. The CDN
     # address is the file's md5, and any sj.y segment resolves to the same object, so the
     # direct link can be rebuilt instead of giving up on those responses.
-    if not url and md5:
-        url = 'https://imtt2.dd.qq.com/sjy.00009/sjy.00004/16891/apk/%s.apk' % md5
-    url = url.replace('http://imtt2.dd.qq.com', 'https://imtt2.dd.qq.com')
+    url = (url or download_url(md5)).replace('http://imtt2.dd.qq.com', 'https://imtt2.dd.qq.com')
     return {'version_name': entry['version_name'], 'url': url, 'md5': md5, 'size': size}
+
+
+def download_url(md5):
+    if not re.fullmatch(r'[0-9A-Fa-f]{32}', md5):
+        raise ValueError('expected a 32-digit APK MD5')
+    return 'https://imtt2.dd.qq.com/sjy.00009/sjy.00004/16891/apk/%s.apk' % md5.upper()
+
+
+def recorded_build(version):
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', version):
+        raise ValueError('expected a dotted QQ Music version')
+    record = json.loads((HOSTDB / f'{version}.json').read_text())
+    apk = record.get('apk', {})
+    size = apk.get('size', 0)
+    if record.get('versionName') != version or not isinstance(size, int) or size <= 0:
+        raise ValueError(f'{version}: missing or invalid APK metadata')
+    md5 = apk.get('md5', '').upper()
+    return {'version_name': version, 'url': download_url(md5), 'md5': md5, 'size': size}
 
 
 # --------------------------------------------------------------------------- zip
@@ -961,10 +977,11 @@ def current_record(record, version, md5):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--version', help='read APK metadata for this version from hostdb')
     parser.add_argument('--only', choices=['version', 'markers'])
     args = parser.parse_args()
 
-    info = detect()
+    info = recorded_build(args.version) if args.version else detect()
     log('newest: %s  size=%d  md5=%s' % (info['version_name'], info['size'], info['md5']))
     if args.only == 'version':
         return 0
