@@ -195,16 +195,28 @@ def byte_range(url, start, end, referer):
 def detect():
     """Reads the newest build from the store page: version, download URL, md5, size."""
     headers = ['User-Agent: %s' % UA, 'Accept: text/html', 'Accept-Language: zh-CN,zh;q=0.9']
-    for url in (STORE_URL, f'https://sj.qq.com/myapp/detail.htm?apkName={PACKAGE}'):
-        html, status, _ = _curl(url, headers)
-        if status == 200:
-            text = html.decode('utf-8', 'replace')
-            match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.S)
-            if match:
-                break
-        log(f'store version metadata unavailable at {url} (HTTP {status})')
-    else:
-        raise SystemExit('store pages did not provide __NEXT_DATA__')
+    urls = (STORE_URL, f'https://a.app.qq.com/o/simple.jsp?pkgname={PACKAGE}',
+            f'https://android.myapp.com/myapp/detail.htm?apkName={PACKAGE}',
+            f'https://sj.qq.com/myapp/detail.htm?apkName={PACKAGE}')
+    for url in urls:
+        try:
+            info = detect_from_store(url, headers)
+        except (OSError, ValueError) as error:
+            log(f'store version metadata unavailable at {url}: {error}')
+        else:
+            log(f'store version metadata found at {url}')
+            return info
+    raise SystemExit('store pages did not provide valid QQ Music APK metadata')
+
+
+def detect_from_store(url, headers):
+    html, status, _ = _curl(url, headers)
+    if status != 200:
+        raise ValueError(f'HTTP {status}')
+    text = html.decode('utf-8', 'replace')
+    match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.S)
+    if not match:
+        raise ValueError('missing __NEXT_DATA__')
 
     found = []
     data = json.loads(match.group(1))
@@ -221,17 +233,18 @@ def detect():
                 walk(value)
 
     walk(data)
-    if not found:
-        raise SystemExit('no QQ Music entry on the store page')
-    entry = found[0]
-    md5 = (entry.get('md_5') or '').upper()
-    size = int(entry.get('apk_size') or 0)
-    url = entry.get('download_url') or ''
-    # The store sometimes leaves download_url empty while still publishing the md5. The CDN
-    # address is the file's md5, and any sj.y segment resolves to the same object, so the
-    # direct link can be rebuilt instead of giving up on those responses.
-    url = (url or download_url(md5)).replace('http://imtt2.dd.qq.com', 'https://imtt2.dd.qq.com')
-    return {'version_name': entry['version_name'], 'url': url, 'md5': md5, 'size': size}
+    for entry in found:
+        version = entry['version_name']
+        md5 = str(entry.get('md_5') or '').upper()
+        size = str(entry.get('apk_size') or '')
+        if (not re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', str(version))
+                or not re.fullmatch(r'[A-F0-9]{32}', md5)
+                or not re.fullmatch(r'[1-9][0-9]*', size)):
+            continue
+        url = entry.get('download_url') or download_url(md5)
+        url = url.replace('http://imtt2.dd.qq.com', 'https://imtt2.dd.qq.com')
+        return {'version_name': version, 'url': url, 'md5': md5, 'size': int(size)}
+    raise ValueError('missing QQ Music version, APK size or MD5')
 
 
 def download_url(md5):
