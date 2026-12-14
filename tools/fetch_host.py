@@ -143,11 +143,12 @@ def _curl(url, headers):
     cmd = ['curl', '-sS', '--max-time', '120', '--retry', '2', '--retry-delay', '2', '-L']
     for header in headers:
         cmd += ['-H', header]
-    cmd.append(url)
+    cmd += ['--write-out', '\n%{http_code}\n%header{content-range}', url]
     result = subprocess.run(cmd, capture_output=True)
     if result.returncode != 0:
         raise OSError('curl failed: %s' % result.stderr.decode()[:120])
-    return result.stdout
+    body, status, content_range = result.stdout.rsplit(b'\n', 2)
+    return body, int(status), content_range.strip()
 
 
 def _cookies(fresh=False):
@@ -157,7 +158,7 @@ def _cookies(fresh=False):
     # The challenge comes from the CDN host, not the store page, so ask the file itself for
     # one; a one-byte range is enough to trigger it and costs nothing when it is not needed.
     url = _COOKIES.get('url') or STORE_URL
-    body = _curl(url, ['User-Agent: %s' % UA, 'Accept: */*', 'Range: bytes=0-0'])
+    body, _, _ = _curl(url, ['User-Agent: %s' % UA, 'Accept: */*', 'Range: bytes=0-0'])
     if not cdn_challenge.looks_like_challenge(body):
         _COOKIES['value'] = None
         return None
@@ -175,20 +176,33 @@ def byte_range(url, start, end, referer):
     """
     _COOKIES['url'] = url
     headers_range = 'Range: bytes=%d-%d' % (start, end)
-    base = ['Referer: %s' % referer, 'User-Agent: %s' % UA, 'Accept: */*', headers_range]
-
+    base = ['Referer: %s' % referer, 'User-Agent: %s' % UA, 'Accept: */*',
+            'Accept-Encoding: identity', 'Cache-Control: no-cache', headers_range]
+    expected_range = f'bytes {start}-{end}/'.encode()
+    expected_size = end - start + 1
+    separator = '&' if '?' in url else '?'
+    # Some CDN responses are cached by URL alone. Give each requested range its own URL.
+    range_url = f'{url}{separator}hostdb_range={start}-{end}'
+    refresh_cookies = False
     for attempt in range(3):
-        pairs = _cookies(fresh=attempt > 0)
+        pairs = _cookies(fresh=refresh_cookies)
         headers = list(base)
         if pairs:
             headers.append('Cookie: %s' % cdn_challenge.cookie_header(pairs))
-        body = _curl(url, headers)
-        if not cdn_challenge.looks_like_challenge(body) and body:
+        request_url = range_url if attempt == 0 else f'{range_url}&hostdb_retry={attempt}'
+        body, status, content_range = _curl(request_url, headers)
+        if (status == 206 and content_range.startswith(expected_range)
+                and len(body) == expected_size):
             return body
-        wait = 3 * (2 ** attempt)
-        log('cdn challenge on attempt %d, waiting %ds' % (attempt + 1, wait))
-        time.sleep(wait)
-    raise OSError('range request kept returning the challenge: %s' % url)
+        refresh_cookies = cdn_challenge.looks_like_challenge(body)
+        reason = ('CDN challenge' if refresh_cookies else
+                  f'HTTP {status}, Content-Range {content_range!r}, {len(body)} bytes')
+        error = f'range {start}-{end}: {reason}'
+        if attempt < 2:
+            wait = 3 * (2 ** attempt)
+            log(f'{error}; retrying in {wait}s')
+            time.sleep(wait)
+    raise OSError(error)
 
 
 # --------------------------------------------------------------------------- store
