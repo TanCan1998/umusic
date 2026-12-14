@@ -22,8 +22,6 @@ import pathlib
 import re
 import struct
 import sys
-import urllib.error
-import urllib.request
 import zlib
 import time
 
@@ -118,23 +116,6 @@ def log(msg):
     print(msg, flush=True)
 
 
-def http(url, headers=None, data=None, timeout=60, retries=3):
-    req = urllib.request.Request(url, data=data)
-    req.add_header('User-Agent', UA)
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    last = None
-    for attempt in range(retries):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read(), dict(resp.headers)
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
-            last = err
-            if attempt == retries - 1:
-                raise
-    raise last
-
-
 _COOKIES = {'value': None}
 
 
@@ -158,9 +139,10 @@ def _cookies(fresh=False):
     # The challenge comes from the CDN host, not the store page, so ask the file itself for
     # one; a one-byte range is enough to trigger it and costs nothing when it is not needed.
     url = _COOKIES.get('url') or STORE_URL
-    body, _, _ = _curl(url, ['User-Agent: %s' % UA, 'Accept: */*', 'Range: bytes=0-0'])
+    body, status, _ = _curl(url, ['User-Agent: %s' % UA, 'Accept: */*', 'Range: bytes=0-0'])
     if not cdn_challenge.looks_like_challenge(body):
-        _COOKIES['value'] = None
+        if status == 206:
+            _COOKIES['value'] = []
         return None
     pairs = cdn_challenge.solve(body)
     _COOKIES['value'] = pairs
@@ -210,14 +192,17 @@ def byte_range(url, start, end, referer):
 
 def detect():
     """Reads the newest build from the store page: version, download URL, md5, size."""
-    html, _ = http(STORE_URL, {
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    })
-    text = html.decode('utf-8', 'replace')
-    match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.S)
-    if not match:
-        raise SystemExit('store page no longer embeds __NEXT_DATA__')
+    headers = ['User-Agent: %s' % UA, 'Accept: text/html', 'Accept-Language: zh-CN,zh;q=0.9']
+    for url in (STORE_URL, f'https://sj.qq.com/myapp/detail.htm?apkName={PACKAGE}'):
+        html, status, _ = _curl(url, headers)
+        if status == 200:
+            text = html.decode('utf-8', 'replace')
+            match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.S)
+            if match:
+                break
+        log(f'store version metadata unavailable at {url} (HTTP {status})')
+    else:
+        raise SystemExit('store pages did not provide __NEXT_DATA__')
 
     found = []
     data = json.loads(match.group(1))
