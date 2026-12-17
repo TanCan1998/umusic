@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Fetch the newest QQ Music build and extract the hook points this module needs.
 
-The store page carries the version, the download URL, its md5 and the exact size, so
-nothing has to be guessed. The APK is ~190 MB, but only the dex files matter and they can
-be pulled with byte ranges: the zip central directory lists every entry with its offset, so
-each dex is a handful of small requests instead of a full download.
+When the store provides APK metadata, read just the DEX files with byte ranges.
+If the store is unavailable, the official QQ Music download page identifies the current
+Android build and provides a 64-bit APK that can be downloaded and hashed locally.
 
-Output is one record per host build under hostdb/<versionCode>.json, in the shape the module
-already reads at runtime.
+The extracted record is written to the cache as <versionName>.json for review or publication.
 
 Usage:
     python3 tools/fetch_host.py            # detect, skip if known, else extract
@@ -16,14 +14,20 @@ Usage:
 """
 import argparse
 import concurrent.futures
+import hashlib
+import html
 import json
 import os
 import pathlib
 import re
 import struct
+import subprocess
 import sys
-import zlib
+import tempfile
 import time
+import urllib.parse
+import zipfile
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cdn_challenge
@@ -34,6 +38,7 @@ CACHE = pathlib.Path(os.environ.get('UMUSIC_CACHE', '/tmp/umusic-qqmusic'))
 
 PACKAGE = 'com.tencent.qqmusic'
 STORE_URL = 'https://sj.qq.com/appdetail/%s' % PACKAGE
+MUSIC_DOWNLOAD_PAGE = 'https://y.qq.com/download/download.html'
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
 
@@ -124,7 +129,6 @@ class ApkReadError(OSError):
 
 
 def _curl(url, headers):
-    import subprocess
     cmd = ['curl', '-sS', '--max-time', '120', '--retry', '2', '--retry-delay', '2', '-L']
     for header in headers:
         cmd += ['-H', header]
@@ -193,7 +197,7 @@ def byte_range(url, start, end, referer):
 
 
 def detect():
-    """Reads the newest build from the store page: version, download URL, md5, size."""
+    """Finds the newest Android build and a source for its APK metadata."""
     headers = ['User-Agent: %s' % UA, 'Accept: text/html', 'Accept-Language: zh-CN,zh;q=0.9']
     urls = (STORE_URL, f'https://a.app.qq.com/o/simple.jsp?pkgname={PACKAGE}',
             f'https://android.myapp.com/myapp/detail.htm?apkName={PACKAGE}',
@@ -207,25 +211,62 @@ def detect():
             log(f'store version metadata found at {url}')
             return info
     try:
-        version = detect_from_music_site(headers)
+        version, music_url = detect_from_music_site(headers)
+        log(f'QQ Music download page reports Android {version}')
+        try:
+            info = recorded_build(version)
+        except FileNotFoundError:
+            if not music_url:
+                raise ValueError(f'no official 64-bit APK link for QQ Music {version}')
+            return {'version_name': version, 'music_url': music_url}
+        if 'music_url' in info and music_url:
+            info['music_url'] = music_url
+        return info
     except (OSError, ValueError) as error:
         raise SystemExit(f'no official source provided usable QQ Music metadata: {error}') from error
-    log(f'QQ Music download page reports Android {version}')
-    try:
-        return recorded_build(version)
-    except (OSError, ValueError) as error:
-        raise SystemExit(f'QQ Music {version} needs APK metadata from the store: {error}') from error
 
 
 def detect_from_music_site(headers):
-    html, status, _ = _curl('https://y.qq.com/download/download.html', headers)
+    body, status, _ = _curl(MUSIC_DOWNLOAD_PAGE, headers)
     if status != 200:
         raise ValueError(f'QQ Music download page returned HTTP {status}')
+    text = body.decode('utf-8', 'replace')
     match = re.search(r'<h3[^>]*>\s*Android Phone\s*<span[^>]*>\s*最新版\s*[:：]\s*'
-                      r'([0-9]+(?:\.[0-9]+)+)\s*</span>', html.decode('utf-8', 'replace'))
+                      r'([0-9]+(?:\.[0-9]+)+)\s*</span>', text)
     if not match:
         raise ValueError('missing Android version on the QQ Music download page')
-    return match.group(1)
+    for href in re.findall(r'<a\b[^>]*\bhref="([^"]+)"\s+data-type="4"', text):
+        url = html.unescape(href)
+        parts = urllib.parse.urlsplit(url)
+        file = urllib.parse.parse_qs(parts.query).get('file', [''])[0]
+        if (parts.scheme == 'https' and parts.netloc == 'c.y.qq.com'
+                and parts.path == '/cgi-bin/file_redirect.fcg' and file.endswith('_64.apk')):
+            return match.group(1), url
+    return match.group(1), None
+
+
+def download_music_apk(info, path):
+    version = info['version_name']
+    log(f'Downloading the official 64-bit APK for QQ Music {version}')
+    subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location',
+                    '--proto', '=https', '--proto-redir', '=https', '--max-time', '600',
+                    '--max-filesize', str(512 * 1024 * 1024), '--retry', '1',
+                    '--user-agent', UA, '--referer', MUSIC_DOWNLOAD_PAGE,
+                    '--output', str(path), info['music_url']], check=True)
+    size = path.stat().st_size
+    digest = hashlib.md5(usedforsecurity=False)
+    with path.open('rb') as apk:
+        for chunk in iter(lambda: apk.read(1024 * 1024), b''):
+            digest.update(chunk)
+    md5 = digest.hexdigest().upper()
+    if 'md5' in info and (md5 != info['md5'] or size != info['size']):
+        raise ApkReadError(f'official APK no longer matches the recorded size and MD5 for {version}')
+    with zipfile.ZipFile(path) as apk:
+        strings, _ = _string_pool(apk.read('AndroidManifest.xml'))
+        # In these APKs, direct reads of the root manifest attributes are unreliable.
+        if PACKAGE not in strings or version not in strings:
+            raise ApkReadError(f'official APK does not identify QQ Music {version}')
+    info.update(md5=md5, size=size)
 
 
 def detect_from_store(url, headers):
@@ -281,7 +322,10 @@ def recorded_build(version):
     if record.get('versionName') != version or not isinstance(size, int) or size <= 0:
         raise ValueError(f'{version}: missing or invalid APK metadata')
     md5 = apk.get('md5', '').upper()
-    return {'version_name': version, 'url': download_url(md5), 'md5': md5, 'size': size}
+    info = {'version_name': version, 'url': download_url(md5), 'md5': md5, 'size': size}
+    if record.get('musicDownloadUrl'):
+        info['music_url'] = record['musicDownloadUrl']
+    return info
 
 
 # --------------------------------------------------------------------------- zip
@@ -837,16 +881,36 @@ def records_for(apk_url, apk_size, referer, literals, feature_hits, cache_dir):
     """Downloads every dex in parallel and collects the marker hits."""
     cd = central_directory(apk_url, apk_size, referer)
     entries = dex_entries(cd)
-    log('dex entries: %d' % len(entries))
+    return scan_dex_files(entries, lambda entry: read_dex(apk_url, entry, referer, cache_dir),
+                          literals, feature_hits)
 
+
+def scan_local_apk(path, literals):
+    feature_hits = {}
+    with zipfile.ZipFile(path) as apk:
+        entries = [(name,) for name in apk.namelist() if re.fullmatch(r'classes[0-9]*\.dex', name)]
+
+        def read_entry(entry):
+            name, = entry
+            return name, apk.read(name)
+
+        hits = scan_dex_files(entries, read_entry, literals, feature_hits)
+    return hits, feature_hits
+
+
+def scan_dex_files(entries, read_entry, literals, feature_hits):
+    log('dex entries: %d' % len(entries))
     results = {}
     failures = []
+    wanted_literals = set(literals)
 
     def worker(entry):
         try:
-            name, data = read_dex(apk_url, entry, referer, cache_dir)
+            name, data = read_entry(entry)
+            if not data.startswith(b'dex\n'):
+                raise ValueError('invalid DEX header')
             return name, data, None
-        except Exception as err:                # keep going: one bad dex must not stop us
+        except Exception as err:                # Report every unreadable entry.
             return entry[0], None, err
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
@@ -855,7 +919,7 @@ def records_for(apk_url, apk_size, referer, literals, feature_hits, cache_dir):
                 failures.append('%s: %s' % (name, err))
                 continue
             dex = Dex(data)
-            wanted = dex.wanted_strings(set(literals))
+            wanted = dex.wanted_strings(wanted_literals)
             for literal, owner, method, queue in dex.scan(wanted, feature_hits):
                 results.setdefault(literal, []).append((owner, method, queue))
 
@@ -1020,6 +1084,16 @@ def main():
     args = parser.parse_args()
 
     info = recorded_build(args.version) if args.version else detect()
+    if 'music_url' not in info:
+        return process_build(info, args)
+    with tempfile.TemporaryDirectory(prefix='umusic-host-apk-') as directory:
+        apk_path = pathlib.Path(directory) / 'host.apk'
+        if 'md5' not in info:
+            download_music_apk(info, apk_path)
+        return process_build(info, args, apk_path)
+
+
+def process_build(info, args, apk_path=None):
     log('newest: %s  size=%d  md5=%s' % (info['version_name'], info['size'], info['md5']))
     if args.only == 'version':
         return 0
@@ -1032,7 +1106,12 @@ def main():
             return 0
 
     literals = [marker[1] for marker in MARKERS] + list(PLAYER_QUEUE_MARKERS) + list(CAST_MARKERS) + list(CAST_RESUME_MARKERS)
-    hits, feature_hits = extract_from_cdn(info, literals)
+    if apk_path is None:
+        hits, feature_hits = extract_from_cdn(info, literals)
+    else:
+        if not apk_path.is_file():
+            download_music_apk(info, apk_path)
+        hits, feature_hits = scan_local_apk(apk_path, literals)
     # The manifest in this build is not plain binary XML (the first element is a provider,
     # not <manifest>), so versionCode cannot be read reliably. Records are keyed by
     # versionName instead, which the store publishes directly.
@@ -1051,6 +1130,8 @@ def main():
     add_cast_resume_roles(record, hits, notes)
     record['version'] = info['version_name']
     record['apk'] = {'size': info['size'], 'md5': info['md5']}
+    if 'music_url' in info:
+        record['musicDownloadUrl'] = info['music_url']
     if previous.is_file():
         merge_same_apk(record, json.loads(previous.read_text()))
     record['extractionRevision'] = EXTRACTION_REVISION

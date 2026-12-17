@@ -1,9 +1,8 @@
 name: Host database
 
-# Keeps hostdb/ in step with QQ Music releases. The store publish page carries the version,
-# the file's md5 and its size, so a new build can be found and analysed without a browser:
-# DEX files are read with byte ranges. Role discovery checks string markers, signatures
-# and field references, and publishes only a complete baseline for the detected APK.
+# Keeps hostdb/ in step with QQ Music releases. Read DEX ranges when the store publishes
+# APK metadata, or download the 64-bit APK from QQ Music when a new version has no metadata.
+# Publish only a complete baseline for the detected APK.
 
 on:
   schedule:
@@ -38,70 +37,51 @@ jobs:
         with:
           node-version: '22.14.0'
 
-      - name: Detect the newest build
-        id: detect
+      - name: Detect and extract the build
+        id: extract
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
           args=()
+          if [ "$FORCE" = "true" ] || [ -n "$REQUESTED_VERSION" ]; then
+            args+=(--force)
+          fi
           if [ -n "$REQUESTED_VERSION" ]; then
             args+=(--version "$REQUESTED_VERSION")
           fi
-          python3 tools/fetch_host.py --only version "${args[@]}" | tee /tmp/detect.txt
-          version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' /tmp/detect.txt)
-          md5=$(sed -n 's/^newest: .* md5=\([0-9A-Fa-f]*\)$/\1/p' /tmp/detect.txt)
-          test -n "$version" && test -n "$md5"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "md5=$md5" >> "$GITHUB_OUTPUT"
-          # Backfill feature roles even if the store has not changed host versions.
-          if [ -f "hostdb/${version}.json" ] && PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "hostdb/${version}.json" "$version" "$md5"; then
-            echo "known=true" >> "$GITHUB_OUTPUT"
-            echo "already recorded: ${version}"
-          else
-            echo "known=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Extract hook points
-        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
-        env:
-          VERSION: ${{ steps.detect.outputs.version }}
-          APK_MD5: ${{ steps.detect.outputs.md5 }}
-          REQUESTED_VERSION: ${{ inputs.version }}
-          UMUSIC_CACHE: ${{ runner.temp }}/hostdb-cache
-        run: |
-          set -euo pipefail
-          args=(--force)
-          if [ -n "$REQUESTED_VERSION" ]; then
-            args+=(--version "$REQUESTED_VERSION")
-          fi
-          python3 tools/fetch_host.py "${args[@]}" > /tmp/extract.txt 2>&1 || {
-            tail -40 /tmp/extract.txt
+          UMUSIC_CACHE=$(mktemp -d "$RUNNER_TEMP/hostdb.XXXXXX")
+          export UMUSIC_CACHE
+          log="$UMUSIC_CACHE/extract.log"
+          python3 tools/fetch_host.py "${args[@]}" > "$log" 2>&1 || {
+            tail -40 "$log"
             exit 1
           }
-          tail -40 /tmp/extract.txt
-          test -n "$VERSION"
-          PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "$UMUSIC_CACHE/$VERSION.json" "$VERSION" "$APK_MD5"
-          cp -- "$UMUSIC_CACHE/$VERSION.json" "hostdb/$VERSION.json"
-
-      - name: Record the build
-        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
-        run: |
-          set -euo pipefail
-          git status --short hostdb/
+          tail -40 "$log"
+          version=$(sed -n 's/^newest: \([^ ]*\).*/\1/p' "$log")
+          md5=$(sed -n 's/^newest: .* md5=\([0-9A-Fa-f]*\)$/\1/p' "$log")
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ && "$md5" =~ ^[[:xdigit:]]{32}$ ]]
+          if grep -Fxq "already recorded: $version" "$log"; then
+            exit 0
+          fi
+          PYTHONPATH=tools python3 -c 'import json,sys; from fetch_host import current_record; sys.exit(not current_record(json.load(open(sys.argv[1])), *sys.argv[2:]))' "$UMUSIC_CACHE/$version.json" "$version" "$md5"
+          cp -- "$UMUSIC_CACHE/$version.json" "hostdb/$version.json"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Commit and push
-        if: steps.detect.outputs.known == 'false' || inputs.force || inputs.version != ''
+        if: steps.extract.outputs.version != ''
         env:
-          VERSION: ${{ steps.detect.outputs.version }}
+          VERSION: ${{ steps.extract.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "$(git status --porcelain hostdb/)" ]; then
+          file="hostdb/$VERSION.json"
+          if [ -z "$(git status --porcelain -- "$file")" ]; then
             echo "hostdb unchanged"
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add hostdb/
+          git add -- "$file"
           git commit -m "Record host hook points for QQ Music ${VERSION}"
           git push
