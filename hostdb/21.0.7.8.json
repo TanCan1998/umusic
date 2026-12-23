@@ -40,9 +40,8 @@
   },
   "version": "21.0.7.8",
   "apk": {
-    "size": 223695286,
-    "md5": "F27C975A27D6D1BC8FCEB14961DF68F6"
+    "size": 216018667,
+    "md5": "7093EF76D04B5DAF337D692E90304B0B"
   },
-  "musicDownloadUrl": "https://c.y.qq.com/cgi-bin/file_redirect.fcg?bid=dldir&file=ecosfile_plink%2Fmusic_clntupate%2Fandroid%2Fother%2FQQMusic2005000982_64.apk&sign=1-7df626d9c7b43b5b9e8c2999f2bdccc206d7f4394c67595117e17fad3512b972-6adf37b4",
   "extractionRevision": 1
 }
